@@ -1,0 +1,593 @@
+"""Home Assistant-independent values for battery planning and simulation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import NewType, TypeAlias
+
+
+Energy = NewType("Energy", Decimal)
+"""Energy in kWh."""
+
+Power = NewType("Power", Decimal)
+"""Power in kW."""
+
+Price = NewType("Price", Decimal)
+"""Energy price in the planning request's currency per kWh."""
+
+Efficiency = NewType("Efficiency", Decimal)
+"""Dimensionless efficiency fraction in (0, 1]."""
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    """Observed house-battery state used to initialize planning.
+
+    Capacity and power-limit checks require the request's battery parameters.
+
+    Raises:
+        TypeError: An energy or power value is not a Decimal.
+        ValueError: The timestamp is naive, an energy or power is non-finite,
+            or stored energy is negative.
+    """
+
+    observed_at: datetime
+    """Time of the battery observation, normalized to UTC."""
+
+    battery_energy: Energy
+    """Observed stored energy in the house battery."""
+
+    forced_battery_power: Power | None
+    """Currently installed forced battery power.
+
+    Positive means charging; negative means discharging.
+    None means no forced operation. This is the installed setting,
+    not measured battery power.
+    """
+
+    def __post_init__(self) -> None:
+        """Validate the observation and normalize its timestamp to UTC."""
+        if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
+            raise ValueError("observed_at must be timezone-aware")
+        object.__setattr__(self, "observed_at", self.observed_at.astimezone(timezone.utc))
+        if not isinstance(self.battery_energy, Decimal):
+            raise TypeError("battery_energy must be a Decimal")
+        if not self.battery_energy.is_finite() or self.battery_energy < 0:
+            raise ValueError("battery_energy must be finite and non-negative")
+        if self.forced_battery_power is not None:
+            if not isinstance(self.forced_battery_power, Decimal):
+                raise TypeError("forced_battery_power must be a Decimal")
+            if not self.forced_battery_power.is_finite():
+                raise ValueError("forced_battery_power must be finite")
+
+
+@dataclass(frozen=True, slots=True)
+class BatteryPolicy:
+    """Battery reserve and economic assumptions used in planning.
+
+    Raises:
+        TypeError: A policy value is not a Decimal.
+        ValueError: A policy value is negative or non-finite.
+    """
+
+    reserve_margin: Energy
+    """Additional stored energy retained above the calculated requirement."""
+
+    cycle_cost: Price
+    """Battery wear cost per kWh of stored energy discharged."""
+
+    def __post_init__(self) -> None:
+        """Validate reserve and wear-cost assumptions."""
+        for field in fields(self):
+            value: Decimal = getattr(self, field.name)
+            if not isinstance(value, Decimal):
+                raise TypeError(f"{field.name} must be a Decimal")
+            if not value.is_finite() or value < 0:
+                raise ValueError(f"{field.name} must be finite and non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class BatteryParameters:
+    """Physical limits and efficiencies of the house battery.
+
+    Raises:
+        TypeError: A parameter is not a Decimal.
+        ValueError: A parameter is non-finite or outside its permitted range.
+    """
+
+    battery_capacity: Energy
+    """Maximum stored energy in kWh."""
+
+    minimum_energy: Energy
+    """Minimum permitted stored energy in kWh."""
+
+    maximum_charge_power: Power
+    """Maximum AC-side charging power, expressed as a positive magnitude."""
+
+    maximum_discharge_power: Power
+    """Maximum AC-side discharging power, expressed as a positive magnitude."""
+
+    charge_efficiency: Efficiency
+    """Fraction of AC charging energy added to stored energy, in (0, 1]."""
+
+    discharge_efficiency: Efficiency
+    """Fraction of discharged stored energy delivered as AC energy, in (0, 1]."""
+
+    def __post_init__(self) -> None:
+        """Validate physical bounds and efficiency fractions."""
+        for field in fields(self):
+            value: Decimal = getattr(self, field.name)
+            if not isinstance(value, Decimal):
+                raise TypeError(f"{field.name} must be a Decimal")
+            if not value.is_finite():
+                raise ValueError(f"{field.name} must be finite")
+        for name in ("battery_capacity", "maximum_charge_power", "maximum_discharge_power"):
+            if getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be positive")
+        if not Decimal(0) <= self.minimum_energy <= self.battery_capacity:
+            raise ValueError("minimum_energy must be between zero and battery_capacity")
+        for name in ("charge_efficiency", "discharge_efficiency"):
+            if not Decimal(0) < getattr(self, name) <= Decimal(1):
+                raise ValueError(f"{name} must be in (0, 1]")
+
+
+@dataclass(frozen=True, slots=True)
+class EVParameters:
+    """Characteristics of the connected EV battery.
+
+    Raises:
+        TypeError: A parameter is not a Decimal.
+        ValueError: Capacity is not positive or efficiency is outside (0, 1].
+    """
+
+    battery_capacity: Energy
+    """Maximum stored energy in the EV battery."""
+
+    charge_efficiency: Efficiency
+    """Fraction of AC charging energy added to stored energy."""
+
+    def __post_init__(self) -> None:
+        """Validate capacity and charging efficiency."""
+        for field in fields(self):
+            value: Decimal = getattr(self, field.name)
+            if not isinstance(value, Decimal):
+                raise TypeError(f"{field.name} must be a Decimal")
+            if not value.is_finite() or value <= 0:
+                raise ValueError(f"{field.name} must be finite and positive")
+        if self.charge_efficiency > 1:
+            raise ValueError("charge_efficiency must be at most one")
+
+
+@dataclass(frozen=True, slots=True)
+class EVState:
+    """Stored energy in the connected EV battery.
+
+    Raises:
+        TypeError: Battery energy is not a Decimal.
+        ValueError: Battery energy is negative or non-finite.
+    """
+
+    battery_energy: Energy
+    """Stored energy at the start of planning."""
+
+    def __post_init__(self) -> None:
+        """Validate stored energy independently of battery capacity."""
+        if not isinstance(self.battery_energy, Decimal):
+            raise TypeError("battery_energy must be a Decimal")
+        if not self.battery_energy.is_finite() or self.battery_energy < 0:
+            raise ValueError("battery_energy must be finite and non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class EV:
+    """Parameters and state belonging to one connected vehicle.
+
+    Raises:
+        ValueError: Stored energy exceeds the vehicle's battery capacity.
+    """
+
+    parameters: EVParameters
+    """Battery characteristics of the connected vehicle."""
+
+    state: EVState
+    """Initial battery state of that vehicle."""
+
+    def __post_init__(self) -> None:
+        """Check stored energy against the matching vehicle's capacity."""
+        if self.state.battery_energy > self.parameters.battery_capacity:
+            raise ValueError("EV battery energy must not exceed battery_capacity")
+
+
+@dataclass(frozen=True, slots=True)
+class Interval:
+    """A nonempty, half-open time interval, normalized to UTC.
+
+    Raises:
+        ValueError: An endpoint is naive or the interval is empty or reversed.
+    """
+
+    start: datetime
+    """Inclusive start, supplied as a timezone-aware datetime."""
+
+    end: datetime
+    """Exclusive end, supplied as a timezone-aware datetime after start."""
+
+    def __post_init__(self) -> None:
+        """Normalize aware endpoints and validate their ordering."""
+        for name in ("start", "end"):
+            value: datetime = getattr(self, name)
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+            object.__setattr__(self, name, value.astimezone(timezone.utc))
+        if self.end <= self.start:
+            raise ValueError("end must be after start")
+
+
+@dataclass(frozen=True, slots=True)
+class GridChargingWindow:
+    """A confirmed or conditional opportunity for grid charging.
+
+    Raises:
+        TypeError: Confirmed is not a bool.
+    """
+
+    interval: Interval
+    """Period in which house-battery grid charging may be available."""
+
+    confirmed: bool
+    """Whether permission is established without predicting future EV charging.
+
+    False marks a candidate dynamic dispatch whose usability depends on
+    simulated EV charging. A prediction does not establish live permission.
+    """
+
+    def __post_init__(self) -> None:
+        """Validate the confirmation status."""
+        if not isinstance(self.confirmed, bool):
+            raise TypeError("confirmed must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
+class ForecastInterval:
+    """External energy flows and prices expected over an interval.
+
+    Energy values are non-negative AC-side totals in kWh. Flows are assumed
+    uniform within the interval. Prices are constant within the
+    interval and may be negative. All numeric values must be finite.
+
+    Raises:
+        TypeError: A numeric value is not a Decimal.
+        ValueError: A numeric value is non-finite or an energy is negative.
+    """
+
+    interval: Interval
+    """Period covered by the forecast."""
+
+    pv_generation: Energy
+    """Expected AC energy supplied by PV generation."""
+
+    house_consumption: Energy
+    """Expected household consumption excluding EV charging."""
+
+    import_price: Price
+    """Import price in the request's currency per kWh."""
+
+    export_price: Price
+    """Export price in the request's currency per kWh."""
+
+    def __post_init__(self) -> None:
+        """Validate energy totals and signed prices."""
+        price_fields = {"import_price", "export_price"}
+        for field in fields(self):
+            if field.name == "interval":
+                continue
+            value: Decimal = getattr(self, field.name)
+            if not isinstance(value, Decimal):
+                raise TypeError(f"{field.name} must be a Decimal")
+            if not value.is_finite():
+                raise ValueError(f"{field.name} must be finite")
+            if field.name not in price_fields and value < 0:
+                raise ValueError(f"{field.name} must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class SimulationState:
+    """Values needed to continue a simulated trajectory.
+
+    Raises:
+        TypeError: An energy value is not a Decimal.
+        ValueError: A timestamp is naive or an energy is negative or non-finite.
+    """
+
+    at: datetime
+    """Time represented by this state, normalized to UTC."""
+
+    battery_energy: Energy
+    """Stored energy in the house battery."""
+
+    ev_battery_energy: Energy | None
+    """Stored EV energy, or None when no EV is connected."""
+
+    qualified_grid_charging_until: datetime | None
+    """Exclusive expiry of dynamic permission established in this branch.
+
+    Normalized to UTC. None means no qualification; an expiry at or before
+    at is inactive. Forecast qualification is not live authorization.
+    """
+
+    def __post_init__(self) -> None:
+        """Normalize timestamps and validate stored energy."""
+        for name in ("at", "qualified_grid_charging_until"):
+            stamp: datetime | None = getattr(self, name)
+            if stamp is None and name == "qualified_grid_charging_until":
+                continue
+            if stamp is None or stamp.tzinfo is None or stamp.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+            object.__setattr__(self, name, stamp.astimezone(timezone.utc))
+        for name in ("battery_energy", "ev_battery_energy"):
+            value: Decimal | None = getattr(self, name)
+            if value is None and name == "ev_battery_energy":
+                continue
+            if not isinstance(value, Decimal):
+                raise TypeError(f"{name} must be a Decimal")
+            if not value.is_finite() or value < 0:
+                raise ValueError(f"{name} must be finite and non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class SimulatedInterval:
+    """State transition and AC-side energy flows over a simulated interval.
+
+    Flow totals are finite, non-negative Decimals in kWh. Import/export and
+    charge/discharge are separate totals, not net values. EV connection status
+    must remain unchanged within an interval.
+
+    Raises:
+        TypeError: A flow value is not a Decimal.
+        ValueError: Time boundaries are invalid, a flow is negative or
+            non-finite, or EV presence and consumption are inconsistent.
+    """
+
+    start: SimulationState
+    """System state at the inclusive start."""
+
+    end: SimulationState
+    """System state at the exclusive end."""
+
+    pv_generation: Energy
+    """Total AC energy supplied by PV generation."""
+
+    house_consumption: Energy
+    """Household consumption excluding EV charging."""
+
+    ev_consumption: Energy
+    """Total AC energy consumed by EV charging."""
+
+    battery_charge: Energy
+    """Total AC energy consumed by house battery charging."""
+
+    battery_discharge: Energy
+    """Total AC energy supplied by the house battery."""
+
+    grid_import: Energy
+    """Total energy imported from the grid."""
+
+    grid_export: Energy
+    """Total energy exported to the grid."""
+
+    @property
+    def interval(self) -> Interval:
+        """Return the interval derived from the boundary-state timestamps."""
+        return Interval(self.start.at, self.end.at)
+
+    def __post_init__(self) -> None:
+        """Validate boundaries and flows without imposing a battery model."""
+        if self.end.at <= self.start.at:
+            raise ValueError("end state must be after start state")
+        if (self.start.ev_battery_energy is None) != (self.end.ev_battery_energy is None):
+            raise ValueError("EV must be present at both boundaries or neither")
+        for field in fields(self):
+            if field.name in {"start", "end"}:
+                continue
+            value: Decimal = getattr(self, field.name)
+            if not isinstance(value, Decimal):
+                raise TypeError(f"{field.name} must be a Decimal")
+            if not value.is_finite() or value < 0:
+                raise ValueError(f"{field.name} must be finite and non-negative")
+        if self.start.ev_battery_energy is None and self.ev_consumption != 0:
+            raise ValueError("EV consumption must be zero when no EV is connected")
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduleInterval:
+    """Requested battery operation over an interval.
+
+    Raises:
+        TypeError: Forced battery power is neither a Decimal nor None.
+        ValueError: Forced battery power is non-finite.
+    """
+
+    interval: Interval
+    """Period during which the requested operation applies."""
+
+    forced_battery_power: Power | None
+    """Requested forced battery power.
+
+    Positive means charging; negative means discharging.
+    None means no forced operation.
+    """
+
+    def __post_init__(self) -> None:
+        """Validate the requested power independently of equipment limits."""
+        if self.forced_battery_power is not None:
+            if not isinstance(self.forced_battery_power, Decimal):
+                raise TypeError("forced_battery_power must be a Decimal")
+            if not self.forced_battery_power.is_finite():
+                raise ValueError("forced_battery_power must be finite")
+
+
+Schedule: TypeAlias = tuple[ScheduleInterval, ...]
+"""Ordered, contiguous battery-control intervals."""
+
+
+@dataclass(frozen=True, slots=True)
+class PlanningResult:
+    """A planned schedule and its simulated outcome.
+
+    Schedule and simulation cover the same horizon but may have different
+    interval boundaries. Both sequences must be nonempty and contiguous.
+
+    Raises:
+        TypeError: Schedule or simulation is not a tuple.
+        ValueError: The timestamp is naive, a sequence is empty or not
+            contiguous, or the schedule and simulation horizons differ.
+    """
+
+    generated_at: datetime
+    """Planning request time, normalized to UTC."""
+
+    schedule: Schedule
+    """Battery-control schedule covering the planning horizon."""
+
+    simulation: tuple[SimulatedInterval, ...]
+    """Simulated energy flows and stored energy over the planning horizon."""
+
+    def __post_init__(self) -> None:
+        """Normalize the request time and validate temporal coverage."""
+        if self.generated_at.tzinfo is None or self.generated_at.utcoffset() is None:
+            raise ValueError("generated_at must be timezone-aware")
+        object.__setattr__(self, "generated_at", self.generated_at.astimezone(timezone.utc))
+        _validate_interval_sequence(items=self.schedule, name="schedule")
+        _validate_interval_sequence(items=self.simulation, name="simulation")
+        if (
+            self.schedule[0].interval.start != self.simulation[0].interval.start
+            or self.schedule[-1].interval.end != self.simulation[-1].interval.end
+        ):
+            raise ValueError("schedule and simulation must cover the same horizon")
+
+
+@dataclass(frozen=True, slots=True)
+class PlanningRequest:
+    """Inputs for producing a battery-control schedule.
+
+    Forecast intervals must be nonempty, ordered, contiguous and cover the
+    horizon. Charging windows may be empty or have gaps. Input intervals
+    may extend beyond the horizon and have different boundaries.
+    Previous schedules retain their original timestamps and need not cover
+    the new horizon. Observed energy below the operating minimum is valid.
+
+    Raises:
+        TypeError: An interval sequence is not a tuple.
+        ValueError: Coverage is invalid, the observation is in the future,
+            stored energy exceeds capacity, or installed power exceeds limits.
+    """
+
+    horizon: Interval
+    """Period to plan; its start is the current planning time."""
+
+    state: State
+    """Observed battery state from which planning starts."""
+
+    battery_parameters: BatteryParameters
+    """Battery capacity, operating limits and efficiencies."""
+
+    battery_policy: BatteryPolicy
+    """Battery reserve and economic assumptions used in planning."""
+
+    forecast: tuple[ForecastInterval, ...]
+    """Expected external energy flows and prices covering the horizon."""
+
+    grid_charging_windows: tuple[GridChargingWindow, ...]
+    """Ordered, non-overlapping candidate grid-charging windows.
+
+    Gaps mean no opportunity; an empty tuple is valid. Confirmed windows can
+    be relied on, while unconfirmed windows require predicted qualification.
+    """
+
+    ev: EV | None
+    """Connected EV, or None when no EV is plugged in.
+
+    Connection status persists throughout the horizon. Unknown telemetry is
+    not disconnection. Multiple household EVs are out of scope: future input
+    preparation must identify the connected vehicle and select its matching
+    model. Simultaneously connected vehicles require multiple models.
+    """
+
+    ev_charging_power: Power
+    """Positive AC charging power supplied by the home charger."""
+
+    ev_charging_intervals: tuple[Interval, ...]
+    """Ordered, non-overlapping expected EV charging periods.
+
+    Gaps and an empty tuple are valid. Periods may extend beyond the horizon.
+    Charging occurs only while an EV is present and below battery capacity.
+    """
+
+    previous_schedule: Schedule | None = None
+    """Previously calculated control schedule, retaining original timestamps."""
+
+    def __post_init__(self) -> None:
+        """Validate coverage and consistency with the equipment limits."""
+        if not isinstance(self.ev_charging_power, Decimal):
+            raise TypeError("ev_charging_power must be a Decimal")
+        if not self.ev_charging_power.is_finite() or self.ev_charging_power <= 0:
+            raise ValueError("ev_charging_power must be finite and positive")
+        if not isinstance(self.ev_charging_intervals, tuple):
+            raise TypeError("ev_charging_intervals must be a tuple")
+        for previous, current in zip(self.ev_charging_intervals, self.ev_charging_intervals[1:]):
+            if previous.end > current.start:
+                raise ValueError("EV charging intervals must be ordered and non-overlapping")
+        if not isinstance(self.grid_charging_windows, tuple):
+            raise TypeError("grid_charging_windows must be a tuple")
+        for previous, current in zip(self.grid_charging_windows, self.grid_charging_windows[1:]):
+            if previous.interval.end > current.interval.start:
+                raise ValueError("grid charging windows must be ordered and non-overlapping")
+        _validate_interval_sequence(items=self.forecast, name="forecast")
+        if (
+            self.forecast[0].interval.start > self.horizon.start
+            or self.forecast[-1].interval.end < self.horizon.end
+        ):
+            raise ValueError("forecast must cover the planning horizon")
+        if self.previous_schedule is not None:
+            _validate_interval_sequence(items=self.previous_schedule, name="previous_schedule")
+        if self.state.observed_at > self.horizon.start:
+            raise ValueError("state observation must not be after planning time")
+        if self.state.battery_energy > self.battery_parameters.battery_capacity:
+            raise ValueError("state battery energy must not exceed capacity")
+        power = self.state.forced_battery_power
+        if power is not None and not (
+            -self.battery_parameters.maximum_discharge_power
+            <= power
+            <= self.battery_parameters.maximum_charge_power
+        ):
+            raise ValueError("installed forced battery power exceeds equipment limits")
+
+
+def _validate_interval_sequence(
+    *,
+    items: (
+        tuple[ScheduleInterval, ...]
+        | tuple[SimulatedInterval, ...]
+        | tuple[ForecastInterval, ...]
+    ),
+    name: str,
+) -> None:
+    """Require a nonempty tuple of ordered, contiguous intervals.
+
+    Args:
+        items: Control, simulation or forecast intervals to validate.
+        name: Field name used in validation errors.
+
+    Raises:
+        TypeError: The sequence is not a tuple.
+        ValueError: The sequence is empty or its intervals are not contiguous.
+    """
+    if not isinstance(items, tuple):
+        raise TypeError(f"{name} must be a tuple")
+    if not items:
+        raise ValueError(f"{name} must not be empty")
+    for previous, current in zip(items, items[1:]):
+        if previous.interval.end != current.interval.start:
+            raise ValueError(f"{name} intervals must be ordered and contiguous")
