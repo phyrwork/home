@@ -15,7 +15,7 @@ try:
     from planners import (
         BatteryParameters, BatteryPolicy, Efficiency, Energy, EnergyTargetRange, EVParameters,
         EVState, ForecastInterval, GridChargingWindow, Interval, LegacyPlanner, Observation,
-        Planner, PlanningRequest, Power, Price, SimulatedInterval, SimulationState,
+        Planner, PlanningRequest, Power, Price, ScheduleInterval, SimulatedInterval, SimulationState,
         Simulator, SimulatorParams, State, TariffClassification,
     )
     from planners.legacy import CycleMemory
@@ -79,6 +79,11 @@ class Score:
     revenue: Decimal
     wear: Decimal
     shortfall: Energy
+    inventory_credit: Decimal
+
+    @property
+    def adjusted_cost(self) -> Decimal:
+        return self.net - self.inventory_credit
 
     @property
     def net(self) -> Decimal:
@@ -102,13 +107,18 @@ def score(rows: tuple[SimulatedInterval, ...], params: SimulatorParams,
         revenue += row.grid_export * rate.export_price
         wear += row.battery_discharge / params.battery_parameters.discharge_efficiency * policy.cycle_cost
     shortfall = Energy(max(D(0), target.energy - rows[-1].end.battery_energy))
-    return Score(imports, revenue, wear, shortfall)
+    battery = params.battery_parameters
+    opening = max(D(0), rows[0].start.battery_energy - battery.minimum_energy)
+    closing = max(D(0), rows[-1].end.battery_energy - battery.minimum_energy)
+    # Assume the final interval's export price continues beyond the deadline.
+    net_export = rate.export_price * battery.discharge_efficiency - policy.cycle_cost
+    return Score(imports, revenue, wear, shortfall, (closing - opening) * net_export)
 
 
 def report(name: str, target: TerminalTarget, actual: Score) -> None:
     eligibility = "eligible" if actual.comparable_cost is not None else "excluded"
     print(f"{name}: {target.energy} kWh by {target.deadline.isoformat()}, "
-          f"shortfall {actual.shortfall:.4f} kWh, net £{actual.net:.4f}, cost comparison {eligibility}")
+          f"shortfall {actual.shortfall:.4f} kWh, net £{actual.net:.4f}, adjusted £{actual.adjusted_cost:.4f}, target comparison {eligibility}")
 
 
 def test_hand_calculated_arbitrage() -> None:
@@ -127,7 +137,8 @@ def test_hand_calculated_arbitrage() -> None:
     assert result.simulation[-1].end.battery_energy == 10
     actual = score(result.simulation, params, req.battery_policy, ARBITRAGE_TARGET)
     report("Hand-calculated arbitrage", ARBITRAGE_TARGET, actual)
-    assert actual == Score(D(".29"), D(".45"), D(".05"), Energy(D(0)))
+    assert actual == Score(D(".29"), D(".45"), D(".05"), Energy(D(0)), D(0))
+    assert actual.adjusted_cost == actual.net
     assert actual.comparable_cost == D("-.11")
 
 
@@ -306,7 +317,7 @@ def history_slots(source: str, start: datetime, end: datetime) -> list[Historica
     return slots
 
 
-def historical_replay(planner: Planner[StrategyState], slots: list[HistoricalSlot], soc: Decimal, target: TerminalTarget) -> Score:
+def historical_replay(planner: Planner[StrategyState] | None, slots: list[HistoricalSlot], soc: Decimal, target: TerminalTarget) -> Score:
     """Replan with measured conditions, retaining only the current confirmed dynamic slot."""
     capacity = Energy(D("32.1536"))
     step = Energy(capacity / 100)
@@ -338,8 +349,11 @@ def historical_replay(planner: Planner[StrategyState], slots: list[HistoricalSlo
                                      EVParameters(ev_capacity, Efficiency(D(1))), Power(D("7.5")), opportunities)
             request = PlanningRequest(params, State(Observation(stored, now), Observation(installed, now)),
                                       EVState(ev_energy), policy, previous)
-            previous = planner.plan(request)
-            first = previous.schedule[0]
+            if planner is None:
+                first = ScheduleInterval(slot.forecast.interval, None)
+            else:
+                previous = planner.plan(request)
+                first = previous.schedule[0]
             stop = min(first.interval.end, slot.forecast.interval.end)
             rows = Simulator(params).step(SimulationState(now, stored, ev_energy, None),
                                           replace(first, interval=Interval(now, stop)))
@@ -358,16 +372,16 @@ def historical_replay(planner: Planner[StrategyState], slots: list[HistoricalSlo
     return score(tuple(realised), full, policy, target)
 
 
-@pytest.mark.parametrize("source,start_text,hours_long,soc,net,shortfall", [
-    ("2026-11-02", "2026-11-02T05:30", 48, "89.0681", "2.4290", "4.9351"),
-    ("2026-11-10", "2026-11-10T05:30", 24, "99", "2.0452", ".6214"),
-    ("2026-11-16", "2026-11-16T05:30", 72, "99", ".6602", ".6214"),
-    ("2026-11-16", "2026-11-17T05:30", 48, "99", "1.2954", ".6214"),
-    ("2026-11-16", "2026-11-18T05:30", 24, "99", ".0662", ".6214"),
-    ("2026-11-16", "2026-11-19T05:30", 16, "10", "2.2121", "0"),
+@pytest.mark.parametrize("source,start_text,hours_long,soc,net,shortfall,adjusted_saving", [
+    ("2026-11-02", "2026-11-02T05:30", 48, "89.0681", "2.4290", "4.9351", "3.8183"),
+    ("2026-11-10", "2026-11-10T05:30", 24, "99", "2.0452", ".6214", ".5889"),
+    ("2026-11-16", "2026-11-16T05:30", 72, "99", ".6602", ".6214", "5.5347"),
+    ("2026-11-16", "2026-11-17T05:30", 48, "99", "1.2954", ".6214", "4.5514"),
+    ("2026-11-16", "2026-11-18T05:30", 24, "99", ".0662", ".6214", "1.4769"),
+    ("2026-11-16", "2026-11-19T05:30", 16, "10", "2.2121", "0", ".8927"),
 ])
 def test_recorder_history(source: str, start_text: str, hours_long: int, soc: str,
-                          net: str, shortfall: str) -> None:
+                          net: str, shortfall: str, adjusted_saving: str) -> None:
     start = datetime.fromisoformat(start_text + "+00:00")
     end = start + timedelta(hours=hours_long)
     # The unfinished failure day ends before overnight refill. Require its
@@ -375,7 +389,10 @@ def test_recorder_history(source: str, start_text: str, hours_long: int, soc: st
     target = TerminalTarget(Energy(D("3.21536") if hours_long == 16 else D("32.1536")), end)
     slots = history_slots(source, start, end)
     actual = historical_replay(PLANNER, slots, D(soc), target)
+    baseline = historical_replay(None, slots, D(soc), target)
     report(start_text, target, actual)
+    saving = baseline.adjusted_cost - actual.adjusted_cost
+    assert saving.quantize(D(".0001")) == D(adjusted_saving)
     assert actual.net.quantize(D(".0001")) == D(net)
     assert actual.shortfall.quantize(D(".0001")) == D(shortfall)
     assert actual.comparable_cost == (actual.net if D(shortfall) == 0 else None)
