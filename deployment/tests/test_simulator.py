@@ -14,7 +14,7 @@ try:
     from planners import (
         BatteryParameters, BatteryPolicy, Simulator, SimulatorParams, Efficiency, Energy, EV, EVParameters,
         EVState, ForecastInterval, GridChargingWindow, Interval, PlanningRequest, Power, Price,
-        ScheduleInterval, SimulatedInterval, SimulationState, State, EnergyTargetRange, TariffClassification, PlanningResult,
+        ScheduleInterval, SimulatedInterval, SimulationState, State, Observation, EnergyTargetRange, TariffClassification, PlanningResult,
     )
 finally:
     sys.path.pop(0)
@@ -47,12 +47,12 @@ def request() -> PlanningRequest[None]:
         forecast=(ForecastInterval(horizon, energy("0"), energy("2"), price, price, TariffClassification.PEAK),),
         grid_charging_windows=(), ev_parameters=None, ev_charging_power=power("7.4"), ev_charging_intervals=(),
     )
-    return PlanningRequest(simulator_params=params, state=State(START, energy("5"), None),
+    return PlanningRequest(simulator_params=params, state=State(Observation(energy("5"), START), Observation(None, START)),
                            ev_state=None, battery_policy=BatteryPolicy(energy("0"), price))
 
 
 def run(req: PlanningRequest[None], forced: Power | None) -> tuple[SimulatedInterval, ...]:
-    state = SimulationState(START, req.state.battery_energy, req.ev_state.battery_energy if req.ev_state else None, None)
+    state = SimulationState(START, req.state.battery_energy.value, req.ev_state.battery_energy if req.ev_state else None, None)
     target = None
     if forced:
         battery = req.simulator_params.battery_parameters
@@ -74,7 +74,7 @@ def run(req: PlanningRequest[None], forced: Power | None) -> tuple[SimulatedInte
 
 def test_unforced_load_following_then_floor() -> None:
     req = request()
-    req = replace(req, state=replace(req.state, battery_energy=energy("2")))
+    req = replace(req, state=replace(req.state, battery_energy=Observation(energy("2"), START)))
     supplying, importing = run(req, None)
     assert supplying.battery_discharge == Decimal(".9")
     assert supplying.end.at == span(0, 27).end
@@ -100,7 +100,7 @@ def test_forced_charge_clamps_to_power_and_stops_at_full() -> None:
     req = request()
     req = replace(
         req,
-        state=replace(req.state, battery_energy=energy("8.4")),
+        state=replace(req.state, battery_energy=Observation(energy("8.4"), START)),
         simulator_params=replace(
             req.simulator_params,
             grid_charging_windows=(GridChargingWindow(req.simulator_params.horizon, True),),
@@ -180,7 +180,7 @@ def test_invalid_step_boundaries_and_below_floor_recovery() -> None:
             step(state, ScheduleInterval(interval, None))
     req = replace(
         req,
-        state=replace(req.state, battery_energy=energy(".5")),
+        state=replace(req.state, battery_energy=Observation(energy(".5"), START)),
         simulator_params=replace(
             req.simulator_params,
             grid_charging_windows=(GridChargingWindow(req.simulator_params.horizon, True),),
@@ -199,7 +199,7 @@ def test_legacy_reverse_reserve_covers_forward_load(solar: str, reserve: str) ->
     req = request()
     req = replace(
         req,
-        state=replace(req.state, battery_energy=energy(reserve)),
+        state=replace(req.state, battery_energy=Observation(energy(reserve), START)),
         simulator_params=replace(
             req.simulator_params,
             battery_parameters=replace(req.simulator_params.battery_parameters, discharge_efficiency=Efficiency(Decimal(".95"))),
@@ -228,7 +228,7 @@ def test_existing_iog_idle_projection_checkpoints() -> None:
     duration_hours = Decimal((horizon.end - horizon.start).total_seconds()) / 3600
     req = replace(
         req,
-        state=State(horizon.start, energy("4.9"), None),
+        state=State(Observation(energy("4.9"), horizon.start), Observation(None, horizon.start)),
         simulator_params=replace(
             req.simulator_params,
             horizon=horizon,
@@ -239,7 +239,7 @@ def test_existing_iog_idle_projection_checkpoints() -> None:
             ev_charging_intervals=dispatches,
         ),
     )
-    state = SimulationState(horizon.start, req.state.battery_energy, None, None)
+    state = SimulationState(horizon.start, req.state.battery_energy.value, None, None)
     rows = Simulator(req.simulator_params).step(state, ScheduleInterval(horizon, power("1"), energy("10")))
     for checkpoint in data["steps"]:
         at = datetime.fromisoformat(checkpoint["at"])
@@ -259,7 +259,7 @@ def test_legacy_overnight_windows_deliver_elapsed_hours(start: str, end: str, ho
     req = request()
     req = replace(
         req,
-        state=State(horizon.start, energy("1"), None),
+        state=State(Observation(energy("1"), horizon.start), Observation(None, horizon.start)),
         simulator_params=replace(
             req.simulator_params,
             horizon=horizon,
@@ -268,7 +268,7 @@ def test_legacy_overnight_windows_deliver_elapsed_hours(start: str, end: str, ho
         ),
     )
     step = Simulator(req.simulator_params).step
-    state = SimulationState(horizon.start, req.state.battery_energy, None, None)
+    state = SimulationState(horizon.start, req.state.battery_energy.value, None, None)
     before, active, after = step(state, ScheduleInterval(horizon, power("1"), energy("10")))
     assert active.interval == window
     assert active.grid_import == active.battery_charge == hours
@@ -310,7 +310,7 @@ def test_legacy_power_limited_house_demand_imports_remainder() -> None:
     req = request()
     req = replace(
         req,
-        state=replace(req.state, battery_energy=energy("10")),
+        state=replace(req.state, battery_energy=Observation(energy("10"), START)),
         simulator_params=replace(
             req.simulator_params,
             battery_parameters=replace(req.simulator_params.battery_parameters, maximum_discharge_power=power("5")),
@@ -324,7 +324,7 @@ def test_legacy_power_limited_house_demand_imports_remainder() -> None:
 @pytest.mark.parametrize("forced", [None, power("-4")])
 def test_legacy_below_floor_observation_cannot_discharge(forced: Power | None) -> None:
     req = request()
-    req = replace(req, state=replace(req.state, battery_energy=energy(".5")))
+    req = replace(req, state=replace(req.state, battery_energy=Observation(energy(".5"), START)))
     row, = run(req, forced)
     assert row.battery_discharge == 0 and row.grid_import == 2
     assert row.end.battery_energy == Decimal(".5")
@@ -332,7 +332,7 @@ def test_legacy_below_floor_observation_cannot_discharge(forced: Power | None) -
 
 def test_legacy_dynamic_reserve_does_not_raise_unforced_floor() -> None:
     req = request()
-    req = replace(req, state=replace(req.state, battery_energy=energy("2")),
+    req = replace(req, state=replace(req.state, battery_energy=Observation(energy("2"), START)),
                   battery_policy=replace(req.battery_policy, reserve_margin=energy("2")))
     supplying, depleted = run(req, None)
     assert supplying.battery_discharge == Decimal(".9")
@@ -409,3 +409,21 @@ def test_previous_result_carries_strategy_state_and_controls() -> None:
     assert static.is_off_peak and dynamic.is_off_peak
     assert dynamic.is_dynamic and not static.is_dynamic
     assert not TariffClassification.PEAK.is_off_peak
+
+def test_independently_timed_battery_observations() -> None:
+    req = request()
+    earlier = START - timedelta(minutes=5)
+    local_time = earlier.astimezone(timezone(timedelta(hours=1)))
+    state = State(Observation(energy("5"), local_time), Observation(None, START))
+    assert replace(req, state=state).state.battery_energy.at == earlier
+    assert state.battery_energy.at.tzinfo is timezone.utc
+    assert state.forced_battery_power.at == START
+    future = START + timedelta(seconds=1)
+    for invalid in (
+        replace(state, battery_energy=Observation(energy("5"), future)),
+        replace(state, forced_battery_power=Observation(None, future)),
+    ):
+        with pytest.raises(ValueError, match="after planning time"):
+            replace(req, state=invalid)
+    with pytest.raises(ValueError, match="timezone-aware"):
+        Observation(None, START.replace(tzinfo=None))

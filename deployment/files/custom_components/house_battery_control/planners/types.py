@@ -9,6 +9,7 @@ from enum import Enum
 from fractions import Fraction
 from typing import Generic, NewType, TypeAlias, TypeVar
 
+T = TypeVar("T")
 PlanningStateT = TypeVar("PlanningStateT")
 
 
@@ -26,44 +27,44 @@ Efficiency = NewType("Efficiency", Decimal)
 
 
 @dataclass(frozen=True, slots=True)
-class State:
-    """Observed house-battery state used to initialize planning.
+class Observation(Generic[T]):
+    """A value associated with a particular instant."""
 
-    Capacity and power-limit checks require the request's battery parameters.
+    value: T
+    """Value supplied to the planner."""
 
-    Raises:
-        TypeError: An energy or power value is not a Decimal.
-        ValueError: The timestamp is naive, an energy or power is non-finite,
-            or stored energy is negative.
-    """
-
-    observed_at: datetime
-    """Time of the battery observation, normalized to UTC."""
-
-    battery_energy: Energy
-    """Observed stored energy in the house battery."""
-
-    forced_battery_power: Power | None
-    """Currently installed forced battery power.
-
-    Positive means charging; negative means discharging.
-    None means no forced operation. This is the installed setting,
-    not measured battery power.
-    """
+    at: datetime
+    """Time associated with the value, normalized to UTC."""
 
     def __post_init__(self) -> None:
-        """Validate the observation and normalize its timestamp to UTC."""
-        if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
-            raise ValueError("observed_at must be timezone-aware")
-        object.__setattr__(self, "observed_at", self.observed_at.astimezone(timezone.utc))
-        if not isinstance(self.battery_energy, Decimal):
+        """Normalize the timestamp to UTC, rejecting naive timestamps."""
+        if self.at.tzinfo is None or self.at.utcoffset() is None:
+            raise ValueError("at must be timezone-aware")
+        object.__setattr__(self, "at", self.at.astimezone(timezone.utc))
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    """Independently timed house-battery observations used to initialize planning."""
+
+    battery_energy: Observation[Energy]
+    """Stored energy in the house battery."""
+
+    forced_battery_power: Observation[Power | None]
+    """Installed forced power. Positive means charge, negative discharge, and None unforced."""
+
+    def __post_init__(self) -> None:
+        """Validate stored energy and the installed power setting."""
+        energy = self.battery_energy.value
+        if not isinstance(energy, Decimal):
             raise TypeError("battery_energy must be a Decimal")
-        if not self.battery_energy.is_finite() or self.battery_energy < 0:
+        if not energy.is_finite() or energy < 0:
             raise ValueError("battery_energy must be finite and non-negative")
-        if self.forced_battery_power is not None:
-            if not isinstance(self.forced_battery_power, Decimal):
+        power = self.forced_battery_power.value
+        if power is not None:
+            if not isinstance(power, Decimal):
                 raise TypeError("forced_battery_power must be a Decimal")
-            if not self.forced_battery_power.is_finite():
+            if not power.is_finite():
                 raise ValueError("forced_battery_power must be finite")
 
 
@@ -530,7 +531,7 @@ class PlanningResult(Generic[PlanningStateT]):
     """
 
     state: PlanningStateT
-    """Strategy state carried into the next planning decision."""
+    """Strategy state to pass to the next call after processing this request's observed state."""
 
     generated_at: datetime
     """Planning request time, normalized to UTC."""
@@ -643,11 +644,11 @@ class PlanningRequest(Generic[PlanningStateT]):
         if self.ev_state is not None and params.ev_parameters is not None:
             if self.ev_state.battery_energy > params.ev_parameters.battery_capacity:
                 raise ValueError("EV battery energy exceeds battery capacity")
-        if self.state.observed_at > params.horizon.start:
+        if max(self.state.battery_energy.at, self.state.forced_battery_power.at) > params.horizon.start:
             raise ValueError("state observation must not be after planning time")
-        if self.state.battery_energy > params.battery_parameters.battery_capacity:
+        if self.state.battery_energy.value > params.battery_parameters.battery_capacity:
             raise ValueError("state battery energy must not exceed capacity")
-        power = self.state.forced_battery_power
+        power = self.state.forced_battery_power.value
         if power is not None and not (
             -params.battery_parameters.maximum_discharge_power
             <= power
