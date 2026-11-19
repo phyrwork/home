@@ -11,6 +11,7 @@ from math import gcd, lcm
 from typing import Any, Mapping, Sequence
 
 from .charge_authorization import ChargeAuthorization
+from .planners.legacy import CyclePhase, CycleProgress, cycle_candidates
 from .model import (
     CycleState,
     FULL_SOC_PERCENT,
@@ -1402,74 +1403,26 @@ def _select(facts: _StrategyFacts) -> _Choice:
     # Continue a bounded full-SOC cycle while its recharge remains authorized.
     # Ordinary charge/export selection is stateless: permission can change
     # while either action is active. The controller confirms stops before starts.
-    if facts.cycle_state is CycleState.CYCLE_DISCHARGING:
-        deadline = facts.cycle_deadline
-        if cheap and deadline is not None and facts.cheap_window is not None:
-            phase_start = deadline - facts.cycle_duration
-            target = _effective_reserve(facts.reserve_soc_percent, facts.cycle_discharge)
-            if _instant(facts.now) < _instant(deadline) and facts.soc_percent > target:
-                schedule = _cycle_schedule(facts, CycleState.CYCLE_DISCHARGING, phase_start)
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_DISCHARGE,
-                        schedule,
-                        CycleState.CYCLE_DISCHARGING,
-                        deadline,
-                        gate,
-                    )
-            recharge_start = deadline
-            recharge_deadline = recharge_start + facts.cycle_duration
-            if _instant(facts.now) < _instant(recharge_deadline):
-                schedule = _cycle_schedule(
-                    facts,
-                    CycleState.CYCLE_RECHARGING,
-                    recharge_start,
-                    include_next=_cycle_after_recharge_fits(facts, recharge_start),
+    phases = {
+        CycleState.CYCLE_DISCHARGING: CyclePhase.DISCHARGING,
+        CycleState.CYCLE_RECHARGING: CyclePhase.RECHARGING,
+    }
+    if cheap and facts.cycle_deadline is not None and facts.cycle_state in phases:
+        progress = CycleProgress(phases[facts.cycle_state], facts.cycle_deadline)
+        target = _effective_reserve(facts.reserve_soc_percent, facts.cycle_discharge)
+        for candidate in cycle_candidates(progress, facts.now, facts.cycle_duration, facts.soc_percent > target):
+            start = candidate.ends_at - facts.cycle_duration
+            discharge = candidate.phase is CyclePhase.DISCHARGING
+            state = CycleState.CYCLE_DISCHARGING if discharge else CycleState.CYCLE_RECHARGING
+            schedule = _cycle_schedule(
+                facts, state, start, include_next=discharge or _cycle_after_recharge_fits(facts, start),
+            )
+            if schedule is not None:
+                return _Choice(
+                    StrategyAction.CYCLE_DISCHARGE if discharge else StrategyAction.CYCLE_RECHARGE,
+                    schedule, state, candidate.ends_at,
+                    facts.device_timestamp if discharge and candidate != progress else gate,
                 )
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_RECHARGE,
-                        schedule,
-                        CycleState.CYCLE_RECHARGING,
-                        recharge_deadline,
-                        gate,
-                    )
-
-    if facts.cycle_state is CycleState.CYCLE_RECHARGING:
-        deadline = facts.cycle_deadline
-        if cheap and deadline is not None and facts.cheap_window is not None:
-            phase_start = deadline - facts.cycle_duration
-            if _instant(facts.now) < _instant(deadline):
-                schedule = _cycle_schedule(
-                    facts,
-                    CycleState.CYCLE_RECHARGING,
-                    phase_start,
-                    include_next=_cycle_after_recharge_fits(facts, phase_start),
-                )
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_RECHARGE,
-                        schedule,
-                        CycleState.CYCLE_RECHARGING,
-                        deadline,
-                        gate,
-                    )
-            discharge_start = deadline
-            discharge_deadline = discharge_start + facts.cycle_duration
-            if _instant(facts.now) < _instant(discharge_deadline):
-                schedule = _cycle_schedule(
-                    facts,
-                    CycleState.CYCLE_DISCHARGING,
-                    discharge_start,
-                )
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_DISCHARGE,
-                        schedule,
-                        CycleState.CYCLE_DISCHARGING,
-                        discharge_deadline,
-                        facts.device_timestamp,
-                    )
 
     if cheap and facts.cheap_charge is not None and facts.soc_percent < facts.cheap_charge.target_soc:
         return _Choice(

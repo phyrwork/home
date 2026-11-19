@@ -19,6 +19,9 @@ from custom_components.house_battery_control.tests import test_planner as fixtur
 from custom_components.house_battery_control.tests.behavioral_replay import _reconcile, _update_telemetry
 from custom_components.house_battery_control.tests.test_solis import fixture as solis_fixture
 
+from custom_components.house_battery_control.tests.test_first_decision import compare_decision
+from custom_components.house_battery_control.planners import TariffClassification
+
 INCIDENT = yaml.safe_load((Path(__file__).parent / 'scenarios/incidents/idle_surplus_2026_09_23.yaml').read_text())
 
 
@@ -73,6 +76,12 @@ async def test_recorded_idle_surplus(hass, monkeypatch, freezer):
     assert plan.control_reserve_soc_percent == Decimal(str(data['control_reserve_soc_percent']))
     assert plan.control_reserve_balance_kwh == Decimal(str(data['control_reserve_balance_kwh']))
     assert 'charging not authorized: not_smart_control' in _plan_reason(plan, guard.reason)
+    compare_decision(
+        plan, config.battery, at, observed.telemetry.device_timestamp, observed.telemetry.state_of_charge_percent,
+        imports[-1].end, datetime.fromisoformat(data['cheap_window_end']), TariffClassification.DYNAMIC_OFF_PEAK,
+        imports[0].import_price, exports[0].export_price, observed.telemetry.battery_voltage_v,
+        Decimal(str(data['reserve_energy_kwh'])), timedelta(minutes=10),
+    )
     writer = SolisAdapter(states, parsed, timezone=ZoneInfo('Europe/London'))
     operations = _reconcile(writer, states, plan, at)
     assert any(op.target is True and op.key.direction is SlotDirection.DISCHARGE for op in operations)
