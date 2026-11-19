@@ -2,10 +2,10 @@
 
 from typing import Protocol
 
-from .types import PlanningRequest, PlanningResult
+from .types import PlanningRequest, PlanningResult, PlanningStateT
 
 
-class Planner(Protocol):
+class Planner(Protocol[PlanningStateT]):
     """Produce battery schedules from explicit planning inputs.
 
     Implementations perform no I/O and do not read the wall clock.
@@ -14,7 +14,7 @@ class Planner(Protocol):
     continuation state must be supplied explicitly through planning inputs.
     """
 
-    def plan(self, request: PlanningRequest) -> PlanningResult:
+    def plan(self, request: PlanningRequest[PlanningStateT]) -> PlanningResult[PlanningStateT]:
         """Calculate a schedule and its simulated outcome.
 
         Args:

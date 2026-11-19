@@ -5,7 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import NewType, TypeAlias
+from enum import Enum
+from fractions import Fraction
+from typing import Generic, NewType, TypeAlias, TypeVar
+
+PlanningStateT = TypeVar("PlanningStateT")
 
 
 Energy = NewType("Energy", Decimal)
@@ -89,6 +93,41 @@ class BatteryPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class EnergyTargetRange:
+    """Installable stored-energy targets spaced from minimum up to maximum."""
+
+    minimum: Energy
+    """First installable target."""
+
+    maximum: Energy
+    """Inclusive upper bound on installable targets."""
+
+    step: Energy
+    """Spacing between successive targets."""
+
+    def __post_init__(self) -> None:
+        """Validate the bounds and spacing."""
+        for value in (self.minimum, self.maximum, self.step):
+            if not isinstance(value, Decimal):
+                raise TypeError("target range values must be Decimals")
+            if not value.is_finite():
+                raise ValueError("target range values must be finite")
+        if not 0 <= self.minimum <= self.maximum or self.step <= 0:
+            raise ValueError("invalid target range bounds or step")
+
+    def at_least(self, floor: Energy) -> Energy | None:
+        """Return the smallest installable target meeting the floor, if any."""
+        steps = max(0, -((Fraction(self.minimum) - Fraction(floor)) // Fraction(self.step)))
+        target = Energy(self.minimum + steps * self.step)
+        return target if target <= self.maximum else None
+
+    def at_most(self, ceiling: Energy) -> Energy | None:
+        """Return the largest installable target meeting the ceiling, if any."""
+        steps = (Fraction(min(ceiling, self.maximum)) - Fraction(self.minimum)) // Fraction(self.step)
+        return Energy(self.minimum + steps * self.step) if steps >= 0 else None
+
+
+@dataclass(frozen=True, slots=True)
 class BatteryParameters:
     """Physical limits and efficiencies of the house battery.
 
@@ -115,9 +154,17 @@ class BatteryParameters:
     discharge_efficiency: Efficiency
     """Fraction of discharged stored energy delivered as AC energy, in (0, 1]."""
 
+    charge_targets: EnergyTargetRange
+    """Installable ceilings for forced charging."""
+
+    discharge_targets: EnergyTargetRange
+    """Installable floors for forced discharge."""
+
     def __post_init__(self) -> None:
-        """Validate physical bounds and efficiency fractions."""
+        """Validate physical bounds, target ranges and efficiency fractions."""
         for field in fields(self):
+            if field.name in ("charge_targets", "discharge_targets"):
+                continue
             value: Decimal = getattr(self, field.name)
             if not isinstance(value, Decimal):
                 raise TypeError(f"{field.name} must be a Decimal")
@@ -128,6 +175,9 @@ class BatteryParameters:
                 raise ValueError(f"{name} must be positive")
         if not Decimal(0) <= self.minimum_energy <= self.battery_capacity:
             raise ValueError("minimum_energy must be between zero and battery_capacity")
+        for targets in (self.charge_targets, self.discharge_targets):
+            if targets.maximum > self.battery_capacity:
+                raise ValueError("target range exceeds battery capacity")
         for name in ("charge_efficiency", "discharge_efficiency"):
             if not Decimal(0) < getattr(self, name) <= Decimal(1):
                 raise ValueError(f"{name} must be in (0, 1]")
@@ -249,6 +299,24 @@ class GridChargingWindow:
             raise TypeError("confirmed must be a bool")
 
 
+class TariffClassification(Enum):
+    """Import tariff applying throughout one forecast interval."""
+
+    PEAK = "peak"
+    STATIC_OFF_PEAK = "static_off_peak"
+    DYNAMIC_OFF_PEAK = "dynamic_off_peak"
+
+    @property
+    def is_off_peak(self) -> bool:
+        """Whether this interval qualifies as off-peak on the tariff."""
+        return self is not TariffClassification.PEAK
+
+    @property
+    def is_dynamic(self) -> bool:
+        """Whether off-peak pricing arises from a dynamic dispatch."""
+        return self is TariffClassification.DYNAMIC_OFF_PEAK
+
+
 @dataclass(frozen=True, slots=True)
 class ForecastInterval:
     """External energy flows and prices expected over an interval.
@@ -277,11 +345,16 @@ class ForecastInterval:
     export_price: Price
     """Export price in the request's currency per kWh."""
 
+    import_tariff: TariffClassification
+    """Classification of the import price, independent of charging permission."""
+
     def __post_init__(self) -> None:
-        """Validate energy totals and signed prices."""
+        """Validate tariff classification, energy totals and signed prices."""
+        if not isinstance(self.import_tariff, TariffClassification):
+            raise TypeError("import_tariff must be a TariffClassification")
         price_fields = {"import_price", "export_price"}
         for field in fields(self):
-            if field.name == "interval":
+            if field.name in ("interval", "import_tariff"):
                 continue
             value: Decimal = getattr(self, field.name)
             if not isinstance(value, Decimal):
@@ -419,6 +492,9 @@ class ScheduleInterval:
     None means no forced operation.
     """
 
+    target_energy: Energy | None = None
+    """Stored-energy ceiling for charge or floor for discharge, otherwise None."""
+
     def __post_init__(self) -> None:
         """Validate the requested power independently of equipment limits."""
         if self.forced_battery_power is not None:
@@ -427,13 +503,21 @@ class ScheduleInterval:
             if not self.forced_battery_power.is_finite():
                 raise ValueError("forced_battery_power must be finite")
 
+        if bool(self.forced_battery_power) != (self.target_energy is not None):
+            raise ValueError("only directional forced power requires target_energy")
+        if self.target_energy is not None:
+            if not isinstance(self.target_energy, Decimal):
+                raise TypeError("target_energy must be a Decimal")
+            if not self.target_energy.is_finite() or self.target_energy < 0:
+                raise ValueError("target_energy must be finite and non-negative")
+
 
 Schedule: TypeAlias = tuple[ScheduleInterval, ...]
 """Ordered, contiguous battery-control intervals."""
 
 
 @dataclass(frozen=True, slots=True)
-class PlanningResult:
+class PlanningResult(Generic[PlanningStateT]):
     """A planned schedule and its simulated outcome.
 
     Schedule and simulation cover the same horizon but may have different
@@ -444,6 +528,9 @@ class PlanningResult:
         ValueError: The timestamp is naive, a sequence is empty or not
             contiguous, or the schedule and simulation horizons differ.
     """
+
+    state: PlanningStateT
+    """Strategy state carried into the next planning decision."""
 
     generated_at: datetime
     """Planning request time, normalized to UTC."""
@@ -530,7 +617,7 @@ class SimulatorParams:
 
 
 @dataclass(frozen=True, slots=True)
-class PlanningRequest:
+class PlanningRequest(Generic[PlanningStateT]):
     """Planning inputs, including initial observations and the shared simulation context."""
 
     simulator_params: SimulatorParams
@@ -545,8 +632,8 @@ class PlanningRequest:
     battery_policy: BatteryPolicy
     """Battery reserve and economic assumptions used in planning."""
 
-    previous_schedule: Schedule | None = None
-    """Previously calculated control schedule, retaining original timestamps."""
+    previous_result: PlanningResult[PlanningStateT] | None = None
+    """Last successful plan, including its schedule and strategy state."""
 
     def __post_init__(self) -> None:
         """Check the observed states against the corresponding equipment."""
@@ -556,8 +643,6 @@ class PlanningRequest:
         if self.ev_state is not None and params.ev_parameters is not None:
             if self.ev_state.battery_energy > params.ev_parameters.battery_capacity:
                 raise ValueError("EV battery energy exceeds battery capacity")
-        if self.previous_schedule is not None:
-            _validate_interval_sequence(items=self.previous_schedule, name="previous_schedule")
         if self.state.observed_at > params.horizon.start:
             raise ValueError("state observation must not be after planning time")
         if self.state.battery_energy > params.battery_parameters.battery_capacity:

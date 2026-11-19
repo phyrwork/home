@@ -14,7 +14,7 @@ try:
     from planners import (
         BatteryParameters, BatteryPolicy, Simulator, SimulatorParams, Efficiency, Energy, EV, EVParameters,
         EVState, ForecastInterval, GridChargingWindow, Interval, PlanningRequest, Power, Price,
-        ScheduleInterval, SimulatedInterval, SimulationState, State,
+        ScheduleInterval, SimulatedInterval, SimulationState, State, EnergyTargetRange, TariffClassification, PlanningResult,
     )
 finally:
     sys.path.pop(0)
@@ -34,25 +34,30 @@ def power(value: str) -> Power:
     return Power(Decimal(value))
 
 
-def request() -> PlanningRequest:
+def request() -> PlanningRequest[None]:
     horizon = span(0, 60)
     price = Price(Decimal("0.1"))
+    targets = EnergyTargetRange(energy("1"), energy("10"), energy(".1"))
     params = SimulatorParams(
         horizon=horizon,
         battery_parameters=BatteryParameters(
             energy("10"), energy("1"), power("4"), power("4"),
-            Efficiency(Decimal(".8")), Efficiency(Decimal(".9")),
+            Efficiency(Decimal(".8")), Efficiency(Decimal(".9")), targets, targets,
         ),
-        forecast=(ForecastInterval(horizon, energy("0"), energy("2"), price, price),),
+        forecast=(ForecastInterval(horizon, energy("0"), energy("2"), price, price, TariffClassification.PEAK),),
         grid_charging_windows=(), ev_parameters=None, ev_charging_power=power("7.4"), ev_charging_intervals=(),
     )
     return PlanningRequest(simulator_params=params, state=State(START, energy("5"), None),
                            ev_state=None, battery_policy=BatteryPolicy(energy("0"), price))
 
 
-def run(req: PlanningRequest, forced: Power | None) -> tuple[SimulatedInterval, ...]:
+def run(req: PlanningRequest[None], forced: Power | None) -> tuple[SimulatedInterval, ...]:
     state = SimulationState(START, req.state.battery_energy, req.ev_state.battery_energy if req.ev_state else None, None)
-    control = ScheduleInterval(req.simulator_params.horizon, forced)
+    target = None
+    if forced:
+        battery = req.simulator_params.battery_parameters
+        target = battery.charge_targets.maximum if forced > 0 else battery.discharge_targets.minimum
+    control = ScheduleInterval(req.simulator_params.horizon, forced, target)
     step = Simulator(req.simulator_params).step
     output = step(state, control)
     assert step(state, control) == output
@@ -104,7 +109,7 @@ def test_forced_charge_clamps_to_power_and_stops_at_full() -> None:
     charging, full = run(req, power("10"))
     assert charging.end.at == span(0, 30).end
     assert charging.battery_charge == 2 and charging.end.battery_energy == 10
-    assert full.battery_charge == 0 and full.grid_import == 1
+    assert full.battery_charge == 0 and full.battery_discharge == 1 and full.grid_import == 0
 
 
 def test_forced_export_and_disconnected_dynamic_window() -> None:
@@ -146,7 +151,7 @@ def test_ev_finishes_but_permission_survives_until_settlement_boundary() -> None
     assert qualified.ev_consumption == 0 and qualified.battery_charge == Decimal(".6")
     assert qualified.end.qualified_grid_charging_until is None
     assert expired.battery_charge == 0 and expired.battery_discharge == 1
-    resumed = Simulator(req.simulator_params).step(charging_ev.end, ScheduleInterval(span(12, 60), power("2")))
+    resumed = Simulator(req.simulator_params).step(charging_ev.end, ScheduleInterval(span(12, 60), power("2"), energy("10")))
     assert resumed == (qualified, expired)
 
 
@@ -235,7 +240,7 @@ def test_existing_iog_idle_projection_checkpoints() -> None:
         ),
     )
     state = SimulationState(horizon.start, req.state.battery_energy, None, None)
-    rows = Simulator(req.simulator_params).step(state, ScheduleInterval(horizon, power("1")))
+    rows = Simulator(req.simulator_params).step(state, ScheduleInterval(horizon, power("1"), energy("10")))
     for checkpoint in data["steps"]:
         at = datetime.fromisoformat(checkpoint["at"])
         row = next(row for row in rows if row.start.at <= at < row.end.at)
@@ -264,7 +269,7 @@ def test_legacy_overnight_windows_deliver_elapsed_hours(start: str, end: str, ho
     )
     step = Simulator(req.simulator_params).step
     state = SimulationState(horizon.start, req.state.battery_energy, None, None)
-    before, active, after = step(state, ScheduleInterval(horizon, power("1")))
+    before, active, after = step(state, ScheduleInterval(horizon, power("1"), energy("10")))
     assert active.interval == window
     assert active.grid_import == active.battery_charge == hours
     assert before.battery_charge == after.battery_charge == 0
@@ -352,3 +357,55 @@ def test_shared_ev_equipment_accepts_different_branch_states() -> None:
         replace(base, simulator_params=params)
     with pytest.raises(ValueError, match="exceeds battery capacity"):
         replace(base, simulator_params=params, ev_state=EVState(energy("64")))
+
+
+@pytest.mark.parametrize(("forced", "target"), [("2", "5.8"), ("-3.6", "3")])
+def test_target_releases_to_house_demand(forced: str, target: str) -> None:
+    req = request()
+    params = replace(req.simulator_params, grid_charging_windows=(GridChargingWindow(span(0, 60), True),))
+    # A later forecast boundary must not re-arm charging after ordinary drawdown.
+    forecast = replace(params.forecast[0], interval=span(0, 45), house_consumption=energy("1.5"))
+    params = replace(params, forecast=(forecast, replace(forecast, interval=span(45, 60), house_consumption=energy(".5"))))
+    state = SimulationState(START, energy("5"), None, None)
+    control = ScheduleInterval(params.horizon, power(forced), energy(target))
+    active, released, remaining = Simulator(params).step(state, control)
+    assert active.end.at == span(0, 30).end
+    assert active.end.battery_energy == energy(target)
+    for row in (released, remaining):
+        assert row.battery_discharge == row.house_consumption
+        assert row.battery_charge == row.grid_export == 0
+
+
+def test_target_range_rounding_and_infeasible_limits() -> None:
+    targets = EnergyTargetRange(energy("1.05"), energy("2"), energy(".2"))
+    assert targets.at_least(energy("1.3")) == energy("1.45")
+    assert targets.at_most(energy("1.3")) == energy("1.25")
+    assert targets.at_most(energy("3")) == energy("1.85")
+    assert targets.at_least(energy("1.85")) == energy("1.85")
+    assert targets.at_least(energy("1.9")) is None
+    assert targets.at_most(energy("1")) is None
+
+
+def test_control_requires_installable_directional_target() -> None:
+    req = request()
+    for forced, target in ((power("1"), None), (power("0"), energy("2")), (None, energy("2"))):
+        with pytest.raises(ValueError, match="target_energy"):
+            ScheduleInterval(span(0, 60), forced, target)
+    with pytest.raises(ValueError, match="installable"):
+        Simulator(req.simulator_params).step(
+            SimulationState(START, energy("5"), None, None),
+            ScheduleInterval(span(0, 60), power("-1"), energy("2.05")),
+        )
+
+
+def test_previous_result_carries_strategy_state_and_controls() -> None:
+    req = request()
+    result = PlanningResult(state=START, generated_at=START,
+                            schedule=(ScheduleInterval(span(0, 60), None),), simulation=run(req, None))
+    resumed = PlanningRequest(simulator_params=req.simulator_params, state=req.state, ev_state=None,
+                              battery_policy=req.battery_policy, previous_result=result)
+    assert resumed.previous_result == result
+    static, dynamic = TariffClassification.STATIC_OFF_PEAK, TariffClassification.DYNAMIC_OFF_PEAK
+    assert static.is_off_peak and dynamic.is_off_peak
+    assert dynamic.is_dynamic and not static.is_dynamic
+    assert not TariffClassification.PEAK.is_off_peak

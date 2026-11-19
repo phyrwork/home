@@ -30,8 +30,9 @@ class Simulator:
     """Simulate household energy flows using fixed equipment and forecasts.
 
     PV offsets site demand, including EV charging. Unforced operation supplies
-    residual demand and exports surplus PV. A forced setting delivers zero
-    power at its storage limit. A blocked charge uses unforced operation.
+    residual demand and exports surplus PV. Reaching a target releases forced
+    operation for the rest of the control interval. A blocked charge uses
+    unforced operation.
     """
 
     def __init__(self, params: SimulatorParams) -> None:
@@ -64,6 +65,14 @@ class Simulator:
         if ev is not None and state.ev_battery_energy is not None and state.ev_battery_energy > ev.battery_capacity:
             raise ValueError("EV battery energy exceeds capacity")
 
+        battery = params.battery_parameters
+        target = control.target_energy
+        requested = control.forced_battery_power
+        if target is not None and requested is not None:
+            targets = battery.charge_targets if requested > 0 else battery.discharge_targets
+            if targets.at_most(target) != target:
+                raise ValueError("target_energy is not installable for this direction")
+
         boundaries = {interval.start, interval.end}
         sources = (
             *params.ev_charging_intervals,
@@ -75,10 +84,18 @@ class Simulator:
         if state.qualified_grid_charging_until is not None and state.at < state.qualified_grid_charging_until < interval.end:
             boundaries.add(state.qualified_grid_charging_until)
         transitions: list[SimulatedInterval] = []
+        active_control = control
         for boundary in sorted(boundaries)[1:]:
             forecast = next(f for f in params.forecast if f.interval.start <= state.at < f.interval.end)
             while state.at < boundary:
-                transition = self._advance(state, control, forecast, boundary)
+                if active_control.target_energy is not None and requested is not None:
+                    reached = (
+                        state.battery_energy >= active_control.target_energy if requested > 0
+                        else state.battery_energy <= active_control.target_energy
+                    )
+                    if reached:
+                        active_control = ScheduleInterval(interval, None)
+                transition = self._advance(state, active_control, forecast, boundary)
                 transitions.append(transition)
                 state = transition.end
         return tuple(transitions)
@@ -120,6 +137,11 @@ class Simulator:
         discharge = min(max(-requested_power, _ZERO), battery.maximum_discharge_power)
         headroom = battery.battery_capacity - state.battery_energy
         usable = max(_ZERO, state.battery_energy - battery.minimum_energy)
+        if control.target_energy is not None and requested is not None:
+            if requested > 0:
+                headroom = control.target_energy - state.battery_energy
+            else:
+                usable = min(usable, state.battery_energy - control.target_energy)
         if headroom == 0:
             charge = _ZERO
         if usable == 0:
