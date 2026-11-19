@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 
@@ -52,6 +53,10 @@ class Simulator:
         Raises:
             ValueError: The time, horizon or stored energy is incompatible with the context.
         """
+        return tuple(self.transitions(state, control))
+
+    def transitions(self, state: SimulationState, control: ScheduleInterval) -> Iterator[SimulatedInterval]:
+        """Yield successive constant-rate transitions while the control remains installed."""
         params = self._params
         horizon = params.horizon
         ev = params.ev_parameters
@@ -83,7 +88,6 @@ class Simulator:
             boundaries.update(t for t in (source.start, source.end) if interval.start < t < interval.end)
         if state.qualified_grid_charging_until is not None and state.at < state.qualified_grid_charging_until < interval.end:
             boundaries.add(state.qualified_grid_charging_until)
-        transitions: list[SimulatedInterval] = []
         active_control = control
         for boundary in sorted(boundaries)[1:]:
             forecast = next(f for f in params.forecast if f.interval.start <= state.at < f.interval.end)
@@ -96,9 +100,8 @@ class Simulator:
                     if reached:
                         active_control = ScheduleInterval(interval, None)
                 transition = self._advance(state, active_control, forecast, boundary)
-                transitions.append(transition)
+                yield transition
                 state = transition.end
-        return tuple(transitions)
 
     def _advance(
         self, state: SimulationState, control: ScheduleInterval, forecast: ForecastInterval, end: datetime

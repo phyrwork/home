@@ -427,3 +427,67 @@ def test_independently_timed_battery_observations() -> None:
             replace(req, state=invalid)
     with pytest.raises(ValueError, match="timezone-aware"):
         Observation(None, START.replace(tzinfo=None))
+
+
+def test_projection_finds_moving_reserve_inside_forecast() -> None:
+    from planners import LegacyPlanner
+
+    base = request()
+    battery = replace(base.simulator_params.battery_parameters, discharge_efficiency=Efficiency(Decimal(1)),
+                      discharge_targets=EnergyTargetRange(energy("1"), energy("10"), energy("1")))
+    # Initial reserve is 2.5, rounded to 3. At 20 minutes it falls to 2;
+    # the battery then has 2.6, enough to clear the 0.2 export margin.
+    forecast = replace(base.simulator_params.forecast[0], house_consumption=energy("1.5"))
+    req = replace(base, state=State(Observation(energy("3.1"), START), Observation(None, START)),
+                  simulator_params=replace(base.simulator_params, battery_parameters=battery, forecast=(forecast,)))
+    result = LegacyPlanner(timedelta(minutes=10)).plan(req)
+    idle, exporting, released = result.schedule
+    assert idle.interval == span(0, 20) and idle.forced_battery_power is None
+    assert exporting.interval == span(20, 26) and exporting.target_energy == 2
+    assert released.interval == span(26, 60) and released.forced_battery_power is None
+    assert result.simulation[-1].end.at == req.simulator_params.horizon.end
+
+
+def test_projection_cycles_from_simulated_full_and_retains_first_state() -> None:
+    from planners import LegacyPlanner
+
+    base = request()
+    params = base.simulator_params
+    window = GridChargingWindow(params.horizon, True)
+    forecast = replace(params.forecast[0], import_tariff=TariffClassification.STATIC_OFF_PEAK,
+                       house_consumption=energy("0"), import_price=Price(Decimal("0")))
+    req = replace(base, state=State(Observation(energy("9.2"), START), Observation(None, START)),
+                  simulator_params=replace(params, forecast=(forecast,), grid_charging_windows=(window,)),
+                  battery_policy=replace(base.battery_policy, cycle_cost=Price(Decimal(0))))
+    planner = LegacyPlanner(timedelta(minutes=10))
+    result = planner.plan(req)
+    assert result == planner.plan(req)
+    assert result.state.cycle is None and result.state.last_cycle_observation_at is None
+    assert result.schedule[0].interval == span(0, 15)
+    assert result.schedule[1].interval == span(15, 25)
+    assert result.schedule[1].forced_battery_power == -4
+    assert result.schedule[2].forced_battery_power == 4
+    simulator = Simulator(req.simulator_params)
+    state = result.simulation[0].start
+    for control in result.schedule:
+        state = simulator.step(state, control)[-1].end
+    assert state == result.simulation[-1].end
+
+
+def test_projection_starts_cycle_when_its_future_recharge_becomes_authorized() -> None:
+    from planners import LegacyPlanner
+
+    base = request()
+    params = base.simulator_params
+    forecast = replace(params.forecast[0], house_consumption=energy("0"), import_price=Price(Decimal(0)),
+                       import_tariff=TariffClassification.DYNAMIC_OFF_PEAK)
+    req = replace(base, state=State(Observation(energy("10"), START), Observation(None, START)),
+                  battery_policy=BatteryPolicy(energy("8.9"), Price(Decimal(0))),
+                  simulator_params=replace(params, forecast=(forecast,),
+                                           grid_charging_windows=(GridChargingWindow(span(30, 60), True),)))
+    result = LegacyPlanner(timedelta(minutes=10)).plan(req)
+    assert result.schedule[0].interval == span(0, 20)
+    assert result.schedule[0].forced_battery_power is None
+    assert result.schedule[1].forced_battery_power == -4
+    assert result.schedule[1].target_energy == Decimal("9.9")
+    assert result.state.cycle is None

@@ -1,6 +1,7 @@
 """Home Assistant-independent battery planning interfaces and planners."""
 
 from .errors import InfeasiblePlanError, PlanningError, PlanningRequestError
+from .legacy import LegacyPlanner
 from .planner import Planner
 from .simulator import Simulator
 from .types import (
@@ -35,6 +36,7 @@ __all__ = [
     "PlanningError",
     "PlanningRequestError",
     "Planner",
+    "LegacyPlanner",
     "Simulator",
     "EV",
     "EVParameters",
