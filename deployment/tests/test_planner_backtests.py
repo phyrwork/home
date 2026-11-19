@@ -62,30 +62,58 @@ def initial_request(params: SimulatorParams, stored: str, ev: EVState | None) ->
 
 
 @dataclass(frozen=True)
+class TerminalTarget:
+    """Minimum stored energy required at the scenario deadline."""
+
+    energy: Energy
+    deadline: datetime
+
+
+ARBITRAGE_TARGET = TerminalTarget(Energy(D("10")), START + timedelta(hours=2))
+EV_EVENING_TARGET = TerminalTarget(Energy(D("24")), END)
+
+
+@dataclass(frozen=True)
 class Score:
     imports: Decimal
     revenue: Decimal
     wear: Decimal
+    shortfall: Energy
 
     @property
     def net(self) -> Decimal:
         return self.imports - self.revenue + self.wear
 
+    @property
+    def comparable_cost(self) -> Decimal | None:
+        """Cost eligible for comparison within this scenario."""
+        return self.net if self.shortfall == 0 else None
 
-def score(rows: tuple[SimulatedInterval, ...], req: PlanningRequest[StrategyState]) -> Score:
+
+def score(rows: tuple[SimulatedInterval, ...], params: SimulatorParams,
+          policy: BatteryPolicy, target: TerminalTarget) -> Score:
+    if not rows or rows[-1].end.at != target.deadline or params.horizon.end != target.deadline:
+        raise ValueError("terminal energy must be evaluated at the scenario deadline")
     imports = revenue = wear = D(0)
     for row in rows:
-        rate = next(f for f in req.simulator_params.forecast if f.interval.start <= row.start.at < f.interval.end)
+        rate = next(f for f in params.forecast if f.interval.start <= row.start.at < f.interval.end)
         assert row.end.at <= rate.interval.end
         imports += row.grid_import * rate.import_price
         revenue += row.grid_export * rate.export_price
-        wear += row.battery_discharge / req.simulator_params.battery_parameters.discharge_efficiency * req.battery_policy.cycle_cost
-    return Score(imports, revenue, wear)
+        wear += row.battery_discharge / params.battery_parameters.discharge_efficiency * policy.cycle_cost
+    shortfall = Energy(max(D(0), target.energy - rows[-1].end.battery_energy))
+    return Score(imports, revenue, wear, shortfall)
+
+
+def report(name: str, target: TerminalTarget, actual: Score) -> None:
+    eligibility = "eligible" if actual.comparable_cost is not None else "excluded"
+    print(f"{name}: {target.energy} kWh by {target.deadline.isoformat()}, "
+          f"shortfall {actual.shortfall:.4f} kWh, net £{actual.net:.4f}, cost comparison {eligibility}")
 
 
 def test_hand_calculated_arbitrage() -> None:
     change = START + timedelta(hours=1)
-    end = change + timedelta(hours=1)
+    end = ARBITRAGE_TARGET.deadline
     params = SimulatorParams(
         Interval(START, end), equipment("10", "3.125", "2", ".8"),
         (forecast(START, change, PEAK, ".5", "0", ".4", ".30"),
@@ -97,9 +125,10 @@ def test_hand_calculated_arbitrage() -> None:
     # At most 2 AC kWh can leave before the price changes. They cover
     # 0.5 load and sell 1.5. Restoring 2.5 stored kWh needs 3.125 AC kWh.
     assert result.simulation[-1].end.battery_energy == 10
-    actual = score(result.simulation, req)
-    assert actual == Score(D(".29"), D(".45"), D(".05"))
-    assert actual.net == D("-.11")
+    actual = score(result.simulation, params, req.battery_policy, ARBITRAGE_TARGET)
+    report("Hand-calculated arbitrage", ARBITRAGE_TARGET, actual)
+    assert actual == Score(D(".29"), D(".45"), D(".05"), Energy(D(0)))
+    assert actual.comparable_cost == D("-.11")
 
 
 def evening() -> PlanningRequest[CycleMemory]:
@@ -195,7 +224,9 @@ def test_evening_benchmark(early: bool) -> None:
     recharge = sum(row.battery_charge for row in rows if row.start.at >= STATIC)
     cycling = sum(row.battery_discharge for row in rows if row.start.at >= full)
     ev = sum(row.ev_consumption for row in rows)
-    actual = score(rows, req)
+    actual = score(rows, req.simulator_params, req.battery_policy, EV_EVENING_TARGET)
+    report("EV finishes early" if early else "Evening dispatch", EV_EVENING_TARGET, actual)
+    assert actual.comparable_cost is None
     # Baselines use four decimals so incidental Decimal division rounding
     # does not obscure meaningful changes in cost or household energy flows.
     def rounded(value: Decimal) -> Decimal:
@@ -211,7 +242,7 @@ def test_evening_benchmark(early: bool) -> None:
         "evening grid export": (pre_export, "13.3500", "18.8692"),
         "overnight AC recharge": (recharge, "18.3416", "26.2685"),
         "AC discharge after full": (cycling, "11.6584", "3.7315"),
-        "morning shortfall": (D(24) - rows[-1].end.battery_energy, ".0124", ".5000"),
+        "morning shortfall": (actual.shortfall, ".0124", ".5000"),
     }
     for label, (value, normal, finished) in baselines.items():
         assert rounded(value) == D(finished if early else normal), label
@@ -228,3 +259,123 @@ def test_evening_benchmark(early: bool) -> None:
             at = datetime.fromisoformat(checkpoint["at"])
             assert any(i.start <= at < i.end for i in realised.confirmed) == checkpoint["charge_allowed"]
         assert all(row.battery_charge == 0 for row in rows if expiry <= row.start.at < STATIC)
+
+
+@dataclass(frozen=True)
+class HistoricalSlot:
+    forecast: ForecastInterval
+    charging: Interval | None
+    charger_energy: Energy
+
+
+def history_slots(source: str, start: datetime, end: datetime) -> list[HistoricalSlot]:
+    """Build fixed weather, demand and tariff inputs for a recorder-backed replay."""
+    import csv
+    from zoneinfo import ZoneInfo
+    from custom_components.house_battery_control.planner import forecast_load
+
+    profile = forecast_load(now=start, horizon_end=end, timezone=ZoneInfo("Europe/London"))
+    slots = []
+    with (Path(__file__).parent / "fixtures/planner_history" / f"{source}.csv").open() as stream:
+        for raw in csv.DictReader(stream):
+            at = datetime.fromisoformat(raw["start_utc"])
+            if not start <= at < end:
+                continue
+            interval = Interval(at, at + timedelta(minutes=30))
+            tariff = PEAK
+            buy = D(raw["import_gbp_kwh"])
+            if (at.hour, at.minute) >= (23, 30) or (at.hour, at.minute) < (5, 30):
+                tariff = OVERNIGHT
+            elif buy < D(".21447"):  # Midpoint of recorded 6.6p and 36.294p rates.
+                tariff = DYNAMIC
+            load = next(i.energy_kwh for i in profile if i.interval.start <= at < i.interval.end) / 2
+            charger = D(raw["charger_w"]) / 2000
+            charging = None
+            if D(raw["charger_w"]) > 50:
+                # Equivalent 7.5 kW pulse preserves metered AC energy in each bin.
+                micros = int((charger / D("7.5") * 3_600_000_000).to_integral_value())
+                charging = Interval(at, at + timedelta(microseconds=micros))
+                assert charging.end <= interval.end
+            else:
+                load += charger  # Standby is site demand and cannot qualify a dispatch.
+            row = ForecastInterval(interval, Energy(D(raw["solar_w"]) / 2000), Energy(load),
+                                   Price(buy), Price(D(raw["export_gbp_kwh"])), tariff)
+            slots.append(HistoricalSlot(row, charging, Energy(charger)))
+    assert len(slots) == (end - start) // timedelta(minutes=30)
+    assert all(s.forecast.interval.start == start + i * timedelta(minutes=30) for i, s in enumerate(slots))
+    return slots
+
+
+def historical_replay(planner: Planner[StrategyState], slots: list[HistoricalSlot], soc: Decimal, target: TerminalTarget) -> Score:
+    """Replan with measured conditions, retaining only the current confirmed dynamic slot."""
+    capacity = Energy(D("32.1536"))
+    step = Energy(capacity / 100)
+    minimum = Energy(capacity / 10)
+    targets = EnergyTargetRange(minimum, capacity, step)
+    battery = BatteryParameters(capacity, minimum, Power(D(5)), Power(D(5)), Efficiency(D(".95")),
+                                Efficiency(D(".95")), targets, targets)
+    policy = BatteryPolicy(Energy(D(2)), Price(D(".0165")))
+    stored = Energy(capacity * soc / 100)
+    previous = None
+    installed = None
+    realised = []
+    for i, slot in enumerate(slots):
+        lookahead = slots[i:i + 24]  # Fixed 12-hour hindsight forecast, clipped at deadline.
+        forecast_rows = tuple(s.forecast for s in lookahead)
+        opportunities = tuple(s.charging for s in lookahead if s.charging is not None)
+        windows = tuple(GridChargingWindow(s.forecast.interval, s.forecast.import_tariff is OVERNIGHT
+                                          or (s is slot and s.charging is not None))
+                        for s in lookahead if s.forecast.import_tariff.is_off_peak)
+        # Unknown EV SOC: use enough headroom for the fixed demand in this
+        # lookahead. No inter-period EV SOC is inferred from the home battery.
+        ev_capacity = Energy(D(63))
+        assert sum(s.charger_energy for s in lookahead) < ev_capacity
+        now = slot.forecast.interval.start
+        ev_energy = Energy(D(0))
+        until = forecast_rows[-1].interval.end
+        while now < slot.forecast.interval.end:
+            params = SimulatorParams(Interval(now, until), battery, forecast_rows, windows,
+                                     EVParameters(ev_capacity, Efficiency(D(1))), Power(D("7.5")), opportunities)
+            request = PlanningRequest(params, State(Observation(stored, now), Observation(installed, now)),
+                                      EVState(ev_energy), policy, previous)
+            previous = planner.plan(request)
+            first = previous.schedule[0]
+            stop = min(first.interval.end, slot.forecast.interval.end)
+            rows = Simulator(params).step(SimulationState(now, stored, ev_energy, None),
+                                          replace(first, interval=Interval(now, stop)))
+            realised.extend(rows)
+            now = stop
+            stored = rows[-1].end.battery_energy
+            ev_energy = rows[-1].end.ev_battery_energy
+            installed = first.forced_battery_power
+    assert all(a.end.battery_energy == b.start.battery_energy and a.end.at == b.start.at
+               for a, b in zip(realised, realised[1:]))
+    assert abs(sum(r.ev_consumption for r in realised)
+               - sum(s.charger_energy for s in slots if s.charging)) < D(".000001")
+    # Score the complete realised timeline against its original interval prices.
+    full = replace(params, horizon=Interval(slots[0].forecast.interval.start, target.deadline),
+                   forecast=tuple(s.forecast for s in slots))
+    return score(tuple(realised), full, policy, target)
+
+
+@pytest.mark.parametrize("source,start_text,hours_long,soc,net,shortfall", [
+    ("2026-11-02", "2026-11-02T05:30", 48, "89.0681", "2.4290", "4.9351"),
+    ("2026-11-10", "2026-11-10T05:30", 24, "99", "2.0452", ".6214"),
+    ("2026-11-16", "2026-11-16T05:30", 72, "99", ".6602", ".6214"),
+    ("2026-11-16", "2026-11-17T05:30", 48, "99", "1.2954", ".6214"),
+    ("2026-11-16", "2026-11-18T05:30", 24, "99", ".0662", ".6214"),
+    ("2026-11-16", "2026-11-19T05:30", 16, "10", "2.2121", "0"),
+])
+def test_recorder_history(source: str, start_text: str, hours_long: int, soc: str,
+                          net: str, shortfall: str) -> None:
+    start = datetime.fromisoformat(start_text + "+00:00")
+    end = start + timedelta(hours=hours_long)
+    # The unfinished failure day ends before overnight refill. Require its
+    # initial inventory at the cutoff; completed morning cases require full.
+    target = TerminalTarget(Energy(D("3.21536") if hours_long == 16 else D("32.1536")), end)
+    slots = history_slots(source, start, end)
+    actual = historical_replay(PLANNER, slots, D(soc), target)
+    report(start_text, target, actual)
+    assert actual.net.quantize(D(".0001")) == D(net)
+    assert actual.shortfall.quantize(D(".0001")) == D(shortfall)
+    assert actual.comparable_cost == (actual.net if D(shortfall) == 0 else None)
