@@ -23,6 +23,7 @@ from .types import (
     ScheduleInterval,
     SimulatedInterval,
     SimulationState,
+    SimulatorParams,
 )
 
 __all__ = [
@@ -50,4 +51,5 @@ __all__ = [
     "ScheduleInterval",
     "SimulatedInterval",
     "SimulationState",
+    "SimulatorParams",
 ]

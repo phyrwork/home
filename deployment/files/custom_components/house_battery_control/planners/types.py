@@ -469,32 +469,14 @@ class PlanningResult:
 
 
 @dataclass(frozen=True, slots=True)
-class PlanningRequest:
-    """Inputs for producing a battery-control schedule.
-
-    Forecast intervals must be nonempty, ordered, contiguous and cover the
-    horizon. Charging windows may be empty or have gaps. Input intervals
-    may extend beyond the horizon and have different boundaries.
-    Previous schedules retain their original timestamps and need not cover
-    the new horizon. Observed energy below the operating minimum is valid.
-
-    Raises:
-        TypeError: An interval sequence is not a tuple.
-        ValueError: Coverage is invalid, the observation is in the future,
-            stored energy exceeds capacity, or installed power exceeds limits.
-    """
+class SimulatorParams:
+    """Fixed physical conditions and forecasts shared by simulation branches."""
 
     horizon: Interval
     """Period to plan; its start is the current planning time."""
 
-    state: State
-    """Observed battery state from which planning starts."""
-
     battery_parameters: BatteryParameters
     """Battery capacity, operating limits and efficiencies."""
-
-    battery_policy: BatteryPolicy
-    """Battery reserve and economic assumptions used in planning."""
 
     forecast: tuple[ForecastInterval, ...]
     """Expected external energy flows and prices covering the horizon."""
@@ -506,13 +488,11 @@ class PlanningRequest:
     be relied on, while unconfirmed windows require predicted qualification.
     """
 
-    ev: EV | None
-    """Connected EV, or None when no EV is plugged in.
+    ev_parameters: EVParameters | None
+    """Characteristics of the connected EV, or None when disconnected.
 
-    Connection status persists throughout the horizon. Unknown telemetry is
-    not disconnection. Multiple household EVs are out of scope: future input
-    preparation must identify the connected vehicle and select its matching
-    model. Simultaneously connected vehicles require multiple models.
+    Connection persists throughout the horizon. Future multi-vehicle input
+    preparation must identify the connected vehicle and select its parameters.
     """
 
     ev_charging_power: Power
@@ -524,9 +504,6 @@ class PlanningRequest:
     Gaps and an empty tuple are valid. Periods may extend beyond the horizon.
     Charging occurs only while an EV is present and below battery capacity.
     """
-
-    previous_schedule: Schedule | None = None
-    """Previously calculated control schedule, retaining original timestamps."""
 
     def __post_init__(self) -> None:
         """Validate coverage and consistency with the equipment limits."""
@@ -550,17 +527,46 @@ class PlanningRequest:
             or self.forecast[-1].interval.end < self.horizon.end
         ):
             raise ValueError("forecast must cover the planning horizon")
+
+
+@dataclass(frozen=True, slots=True)
+class PlanningRequest:
+    """Planning inputs, including initial observations and the shared simulation context."""
+
+    simulator_params: SimulatorParams
+    """Physical conditions for this request; the horizon starts at planning time."""
+
+    state: State
+    """Observed battery state from which planning starts."""
+
+    ev_state: EVState | None
+    """Initial state of the vehicle identified by the simulator parameters."""
+
+    battery_policy: BatteryPolicy
+    """Battery reserve and economic assumptions used in planning."""
+
+    previous_schedule: Schedule | None = None
+    """Previously calculated control schedule, retaining original timestamps."""
+
+    def __post_init__(self) -> None:
+        """Check the observed states against the corresponding equipment."""
+        params = self.simulator_params
+        if (params.ev_parameters is None) != (self.ev_state is None):
+            raise ValueError("EV state and EV parameters must be supplied together")
+        if self.ev_state is not None and params.ev_parameters is not None:
+            if self.ev_state.battery_energy > params.ev_parameters.battery_capacity:
+                raise ValueError("EV battery energy exceeds battery capacity")
         if self.previous_schedule is not None:
             _validate_interval_sequence(items=self.previous_schedule, name="previous_schedule")
-        if self.state.observed_at > self.horizon.start:
+        if self.state.observed_at > params.horizon.start:
             raise ValueError("state observation must not be after planning time")
-        if self.state.battery_energy > self.battery_parameters.battery_capacity:
+        if self.state.battery_energy > params.battery_parameters.battery_capacity:
             raise ValueError("state battery energy must not exceed capacity")
         power = self.state.forced_battery_power
         if power is not None and not (
-            -self.battery_parameters.maximum_discharge_power
+            -params.battery_parameters.maximum_discharge_power
             <= power
-            <= self.battery_parameters.maximum_charge_power
+            <= params.battery_parameters.maximum_charge_power
         ):
             raise ValueError("installed forced battery power exceeds equipment limits")
 
