@@ -491,3 +491,33 @@ def test_projection_starts_cycle_when_its_future_recharge_becomes_authorized() -
     assert result.schedule[1].forced_battery_power == -4
     assert result.schedule[1].target_energy == Decimal("9.9")
     assert result.state.cycle is None
+
+
+@pytest.mark.parametrize(("capacity", "offset_us", "house_charge"), [
+    ("3.699999997", -1, "0"), ("3.7", 0, "0"), ("3.700000001", 1, "2"),
+])
+def test_ev_completion_is_independent_of_house_control_partitions(
+    capacity: str, offset_us: int, house_charge: str,
+) -> None:
+    params = request().simulator_params
+    simulator = Simulator(replace(
+        params, ev_parameters=EVParameters(energy(capacity), Efficiency(Decimal(1))),
+        ev_charging_intervals=(params.horizon,),
+        grid_charging_windows=(GridChargingWindow(params.horizon, False),),
+    ))
+    half = span(0, 30).end
+    finish = half + timedelta(microseconds=offset_us)
+    results = []
+    for cuts in ([], [START + timedelta(microseconds=6), START + timedelta(seconds=19)]):
+        state = SimulationState(START, energy("5"), energy("0"), None)
+        trace = []
+        for end in [*cuts, half]:
+            trace.extend(simulator.step(state, ScheduleInterval(Interval(state.at, end), power("0"))))
+            state = trace[-1].end
+        results.append(state)
+        trace.extend(simulator.step(state, ScheduleInterval(span(30, 60), power("4"), energy("10"))))
+        last_ev = next(row for row in reversed(trace) if row.ev_consumption > 0)
+        assert last_ev.end.at == finish
+        assert last_ev.end.ev_battery_energy == energy(capacity)
+        assert sum(row.battery_charge for row in trace) == Decimal(house_charge)
+    assert results[0] == results[1]

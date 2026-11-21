@@ -15,7 +15,7 @@ Use a chronological state-space search for **feasible schedules**, with a separa
 
 ## Simulator equivalence is a gate
 
-Under the intended physics, household control cannot affect EV charge demand. The committed Decimal simulator is **not partition invariant**: the verification below reproduces a 2 kWh difference in permitted household charging after inserting a six-microsecond split in an otherwise identical hold. Precomputing one EV trace or dropping EV state could exclude legal simulator paths. Initially use full states and whole-command edges. Before relying on a scalar-energy bound in EV cases, either implement and verify canonical, partition-independent EV timing for both simulator and planner, or conservatively cover all reachable EV/qualification histories in the bound. The same obligation applies to microsecond ceiling, clipped final transfers, sign changes within averaged rows, Decimal arithmetic and origins below the operating floor. An optimistic enlargement is usable only after validating the direction of the bound for signed prices. A continuous ideal-model bound without this bridge cannot prune the committed simulator or certify its optimum.
+Under the intended physics, household control cannot affect EV charge demand. At the investigation baseline the Decimal simulator was **not partition invariant**: the original verification reproduced a 2 kWh difference in permitted household charging after inserting a six-microsecond split in an otherwise identical hold. Precomputing one EV trace or dropping EV state could exclude legal simulator paths. Initially use full states and whole-command edges. Before relying on a scalar-energy bound in EV cases, either implement and verify canonical, partition-independent EV timing for both simulator and planner, or conservatively cover all reachable EV/qualification histories in the bound. The same obligation applies to microsecond ceiling, clipped final transfers, sign changes within averaged rows, Decimal arithmetic and origins below the operating floor. An optimistic enlargement is usable only after validating the direction of the bound for signed prices. A continuous ideal-model bound without this bridge cannot prune the committed simulator or certify its optimum.
 
 ## Initial verification and prototype gates
 
@@ -28,7 +28,7 @@ Run `python3.11 docs/search-planner-design/verify.py` from the repository root. 
 | Surplus PV, negative export price | Grid-neutral +1 kW wins at £0 with a 2 kW maximum |
 | 1 h, 0.25 kWh initially full, 1 kW, buy 1p/sell 10p | 6,561 restricted schedules searched, replay equals £−0.05875 bound; interior cycling matters |
 | Only zero installable charge ceiling | £0.07 relaxed versus £0.40 attainable; £0.33 gap must survive |
-| Same EV hold with an extra six-microsecond cut | Subsequent house charging 0 versus 2 kWh |
+| Same EV hold with an extra six-microsecond cut | Baseline: 0 versus 2 kWh. After the EV integration fix: 0 in both runs |
 | Full-state command-edge DP versus independent enumeration of every segmentation and command assignment | All 180 schedules covered; minimum £−0.035. Continuing vs reinstalling a released command yields 0 vs 0.5 kWh |
 
 Before production, verify the rectangular/tick arithmetic against independently scored signed-price cases, non-unit efficiency and wear, below-floor starts, arbitrary target offsets and clock rounding; scale from tiny exact oracles to the nine offline backtests. Measure reached states, candidate/control counts, gap, time and memory per request, including changing lookahead in the recorder-backed replays. Keep design certificates, finite-domain optima, and backtest scores distinct. No production search or deployment is part of this investigation.
@@ -48,3 +48,5 @@ All seven authors reviewed the synthesis and agreed to it. Their independent pro
 | 7 | Finite-menu controls as incumbent seeds, deterministic ties and explicit search-budget diagnostics |
 
 The review resolved two scope questions. A legacy seed is eligible to prune only the domain for which it is feasible, and command-edge costs must use a defined additive accumulation rule. Initial agreement covers the design and small verification cases. Practical unrestricted search latency, a conservative conversion between ideal and simulator bounds, and commissioning support for forced zero remain to be demonstrated.
+
+The simulator now carries the exact remainder of EV stored energy across house-control boundaries and rounds the EV completion time up to the first representable microsecond. The regression covers completion one microsecond before, exactly at, and one microsecond after settlement. The broader bound-equivalence gate still applies.

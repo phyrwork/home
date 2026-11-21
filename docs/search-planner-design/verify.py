@@ -112,7 +112,7 @@ def check(name: str, cells: list[Cell], start: F, cap: F, limit: F, tick: F,
 
 
 def partition_check() -> None:
-    """Identical house commands with an extra cut can change EV qualification."""
+    """Identical house commands with an extra cut must preserve EV qualification."""
     base = params([(ONE, F(0), F(".07"), F(".12"), False)], F(10), F(4))
     params_ev = replace(base, ev_parameters=EVParameters(Energy(Decimal("3.7")), Efficiency(Decimal(1))),
                         ev_charging_power=Power(Decimal("7.4")), ev_charging_intervals=(base.horizon,),
@@ -128,8 +128,8 @@ def partition_check() -> None:
             state = simulator.step(state, hold)[-1].end
         charge = ScheduleInterval(Interval(half, base.horizon.end), Power(Decimal(4)), Energy(Decimal(10)))
         delivered.append(sum(row.battery_charge for row in simulator.step(state, charge)))
-    assert delivered == [0, 2], delivered
-    print("EV split after 6 microseconds: house AC charge = 0 vs 2 kWh")
+    assert delivered == [0, 0], delivered
+    print("EV split after 6 microseconds: house AC charge = 0 kWh in both runs")
 
 
 def strict_gap() -> None:

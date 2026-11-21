@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
+from fractions import Fraction
+from math import ceil
 
 from .types import Energy, ForecastInterval, SimulatorParams, ScheduleInterval, SimulatedInterval, SimulationState
 
@@ -67,8 +69,10 @@ class Simulator:
             raise ValueError("house battery energy exceeds capacity")
         if (ev is None) != (state.ev_battery_energy is None):
             raise ValueError("EV presence differs from simulation context")
-        if ev is not None and state.ev_battery_energy is not None and state.ev_battery_energy > ev.battery_capacity:
-            raise ValueError("EV battery energy exceeds capacity")
+        if ev is not None and state.ev_battery_energy is not None:
+            exact_energy = Fraction(state.ev_battery_energy) + state.ev_energy_remainder
+            if not 0 <= exact_energy <= ev.battery_capacity:
+                raise ValueError("EV battery energy outside capacity bounds")
 
         battery = params.battery_parameters
         target = control.target_energy
@@ -116,10 +120,17 @@ class Simulator:
         house_power = forecast.house_consumption / duration
         ev_energy = state.ev_battery_energy
         ev_power = _ZERO
-        if ev is not None and ev_energy is not None and ev_energy < ev.battery_capacity:
-            if any(i.start <= at < i.end for i in params.ev_charging_intervals):
+        remainder = state.ev_energy_remainder
+        rate = Fraction(0)
+        remaining = Fraction(0)
+        if ev is not None and ev_energy is not None:
+            remaining = Fraction(ev.battery_capacity) - Fraction(ev_energy) - remainder
+            if remaining and any(i.start <= at < i.end for i in params.ev_charging_intervals):
                 ev_power = params.ev_charging_power
-                end = _limit_time(at, end, ev.battery_capacity - ev_energy, ev_power * ev.charge_efficiency)
+                rate = Fraction(ev_power) * Fraction(ev.charge_efficiency) / 3_600_000_000
+                ticks = ceil(remaining / rate)
+                if ticks < (end - at) // _MICROSECOND:
+                    end = at + ticks * _MICROSECOND
 
         window = next((w for w in params.grid_charging_windows if w.interval.start <= at < w.interval.end), None)
         expiry = state.qualified_grid_charging_until
@@ -156,14 +167,13 @@ class Simulator:
         pv = pv_power * hours
         house = house_power * hours
         ev_load = ev_power * hours
-        if ev is not None and ev_energy is not None:
-            remaining = ev.battery_capacity - ev_energy
-            ac_to_full = remaining / ev.charge_efficiency
-            if ev_load >= ac_to_full:
-                ev_load = ac_to_full
-                ev_energy = ev.battery_capacity
-            else:
-                ev_energy = Energy(ev_energy + ev_load * ev.charge_efficiency)
+        if rate and ev is not None:
+            added = min(remaining, rate * ((end - at) // _MICROSECOND))
+            ac = added / Fraction(ev.charge_efficiency)
+            ev_load = Decimal(ac.numerator) / Decimal(ac.denominator)
+            exact_energy = Fraction(ev.battery_capacity) - remaining + added
+            ev_energy = Energy(Decimal(exact_energy.numerator) / Decimal(exact_energy.denominator))
+            remainder = exact_energy - Fraction(ev_energy)
         ac_to_full = headroom / battery.charge_efficiency
         ac_to_floor = usable * battery.discharge_efficiency
         charged = min(ac_to_full, charge * hours)
@@ -173,7 +183,7 @@ class Simulator:
         grid = house + ev_load + charged - pv - discharged
         next_state = SimulationState(
             at=end, battery_energy=Energy(state.battery_energy + stored - withdrawn),
-            ev_battery_energy=ev_energy, qualified_grid_charging_until=expiry if expiry and expiry > end else None,
+            ev_battery_energy=ev_energy, ev_energy_remainder=remainder, qualified_grid_charging_until=expiry if expiry and expiry > end else None,
         )
         return SimulatedInterval(
             start=state, end=next_state, pv_generation=Energy(pv), house_consumption=Energy(house),

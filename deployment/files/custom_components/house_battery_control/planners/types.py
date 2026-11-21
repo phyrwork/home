@@ -391,8 +391,15 @@ class SimulationState:
     at is inactive. Forecast qualification is not live authorization.
     """
 
+    ev_energy_remainder: Fraction = Fraction(0)
+    """Exact kWh omitted by Decimal rounding, carried between simulation steps."""
+
     def __post_init__(self) -> None:
         """Normalize timestamps and validate stored energy."""
+        if not isinstance(self.ev_energy_remainder, Fraction):
+            raise TypeError("ev_energy_remainder must be a Fraction")
+        if self.ev_battery_energy is None and self.ev_energy_remainder:
+            raise ValueError("a disconnected EV cannot have an energy remainder")
         for name in ("at", "qualified_grid_charging_until"):
             stamp: datetime | None = getattr(self, name)
             if stamp is None and name == "qualified_grid_charging_until":
