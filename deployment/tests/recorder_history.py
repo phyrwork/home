@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from custom_components.house_battery_control.planner import forecast_load
 from custom_components.house_battery_control.planners import Interval
 
-SNAPSHOT = Path(__file__).parent / "fixtures/planner_history/recorder/2026-11-21.jsonl.gz"
+FIXTURE = Path(__file__).parent / "fixtures/planner_history/recorder/fixed.json.gz"
 EV_POWER = "sensor.ev_charger_energy_meter_power"
 EV_METER = "sensor.ev_charger_energy_meter_energy"
 PV = "sensor.solar_generation_meter_power"
@@ -147,9 +147,8 @@ def meter_boundary(samples: Samples, at: datetime) -> Decimal | None:
     return lo + (hi - lo) * fraction
 
 
-@cache
-def load_history() -> History:
-    """Load one complete snapshot, omitting half-hours lacking physical coverage."""
+def load_snapshot(path: Path) -> History:
+    """Read a private recorder export, omitting bins without physical coverage."""
     names = {}
     dispatch_attrs = {}
     guard_attrs = {}
@@ -158,7 +157,7 @@ def load_history() -> History:
     metrics = {}
     means = defaultdict(dict)
     selected = {EV_POWER, EV_METER, ENERGY, GUARD, PV_THIS_HOUR, PV_NEXT_HOUR, "binary_sensor.car_plugged_in"}
-    with gzip.open(SNAPSHOT, "rt") as stream:
+    with gzip.open(path, "rt") as stream:
         for line in stream:
             record = json.loads(line)
             kind = record[0]
@@ -272,3 +271,24 @@ def load_history() -> History:
         rows[at] = Row(pv, profile[at.replace(minute=0)], ev, Decimal(prices[0][1]),
                        Decimal(prices[1][1]), Decimal(energy[1]), energy[0], fallback, residual)
     return History(rows, streams, dispatch, buy, publications, permissions, sorted(events), actual_pv)
+
+@cache
+def load_history() -> History:
+    """Load the checked-in, account-independent fixed benchmark inputs."""
+    with gzip.open(FIXTURE, "rt") as stream:
+        data = json.load(stream)
+    dt = datetime.fromisoformat
+    rows = {dt(t): Row(*(Decimal(v) for v in values[:6]), dt(values[6]), values[7],
+                       Decimal(values[8]) if values[8] is not None else None)
+            for t, *values in data["rows"]}
+    names = {"charger": EV_POWER, "meter": EV_METER, "energy": ENERGY,
+             "plug": "binary_sensor.car_plugged_in", "pv_current": PV_THIS_HOUR,
+             "pv_next": PV_NEXT_HOUR, "dispatch": "dispatch", "buy": "buy"}
+    streams = {names[name]: tuple((dt(t), value) for t, value in samples)
+               for name, samples in data["samples"].items()}
+    return History(rows, streams, "dispatch", "buy",
+                   [(dt(t), tuple(Interval(dt(a), dt(b)) for a, b in slots))
+                    for t, slots in data["publications"]],
+                   [(dt(t), dt(end) if end else None) for t, end in data["permissions"]],
+                   [dt(t) for t in data["events"]],
+                   {dt(t): Decimal(v) for t, v in data["prior_pv"]})

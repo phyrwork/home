@@ -111,9 +111,10 @@ def test_fixed_legacy_replay(history: History, case: str) -> None:
     assert result.net == result.imports - result.revenue + result.wear
 
 
-def test_paired_replay_uses_same_physical_ev(history: History) -> None:
+def test_paired_replay_uses_same_physical_ev(history: History, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check common settlement inputs despite an in-progress dynamic-slot revision."""
     start, end = at(13, 18), at(13, 22)
+    monkeypatch.setattr("recorder_replay.LOOKAHEAD", STEP)
     results = [run(history, start, end, scheme) for scheme in SCHEMES]
     assert results[0].certificates is None
     for result in results[1:]:

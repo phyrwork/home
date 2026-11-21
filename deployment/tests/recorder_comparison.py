@@ -13,6 +13,8 @@ import multiprocessing
 from pathlib import Path
 import random
 import secrets
+import subprocess
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -145,12 +147,30 @@ def summarize(windows: list[dict]) -> dict:
     }
 
 
+def fuzz_history(snapshot: Path | None) -> tuple[History, str]:
+    """Load retained recorder data for a fuzz run, then discard any temporary export."""
+    from recorder_history import FIXTURE, load_snapshot
+
+    with TemporaryDirectory(prefix="planner-fuzz-") as directory:
+        if snapshot is None:
+            snapshot = Path(directory) / "recorder.jsonl.gz"
+            with FIXTURE.with_name("export.sql").open("rb") as query, snapshot.open("wb") as output:
+                subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "root@homeassistant.local",
+                     "set -o pipefail; sqlite3 -readonly /config/home-assistant_v2.db | gzip -1c"],
+                    stdin=query, stdout=output, check=True,
+                )
+        return load_snapshot(snapshot), sha256(snapshot.read_bytes()).hexdigest()
+
+
 def main() -> None:
-    from recorder_history import load_history
+    from recorder_history import FIXTURE, load_history
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--random-count", type=int, default=6)
+    parser.add_argument("--random-count", type=int, default=0)
+    parser.add_argument("--snapshot", type=Path,
+                        help="reuse a private export for fuzzing instead of pulling current HA history")
     parser.add_argument("--skip-fixed", action="store_true")
     parser.add_argument("--evenings", action="store_true",
                         help="also sample by number of separated cheap periods between noon and 23:30")
@@ -160,22 +180,27 @@ def main() -> None:
     if args.random_count < 0 or args.workers < 1:
         parser.error("count must be nonnegative and workers positive")
     seed = args.seed if args.seed is not None else secrets.randbits(64)
-    history = load_history()
-    windows = [] if args.skip_fixed else [Window(name, *ends) for name, ends in FIXED.items()]
-    windows.extend(random_windows(history.rows, seed, args.random_count))
-    if args.evenings:
-        windows.extend(evening_windows(history.rows, seed))
-    snapshot = Path(__file__).parent / "fixtures/planner_history/recorder/2026-11-21.jsonl.gz"
+    jobs = []
+    hashes = {}
+    if not args.skip_fixed:
+        fixed = load_history()
+        hashes["fixed"] = sha256(FIXTURE.read_bytes()).hexdigest()
+        jobs.extend((Window(name, *ends), fixed) for name, ends in FIXED.items())
+    if args.random_count or args.evenings:
+        history, hashes["fuzz"] = fuzz_history(args.snapshot)
+        windows = random_windows(history.rows, seed, args.random_count)
+        if args.evenings:
+            windows.extend(evening_windows(history.rows, seed))
+        jobs.extend((window, history) for window in windows)
     tests = Path(__file__).parent
-    sources = [*sorted((tests.parent / "files/custom_components/house_battery_control/planners").glob("*.py")),
+    sources = [*sorted((tests.parent / "files/custom_components/house_battery_control/planners").rglob("*.py")),
                *sorted(tests.glob("recorder_*.py")), tests / "planner_backtest.py",
                tests.parent / "files/custom_components/house_battery_control/planner.py"]
     versions = {str(src.relative_to(tests.parent)): sha256(src.read_bytes()).hexdigest() for src in sources}
     report = {"cold_start": "unforced", "finite_ev_arrival_soc_percent": 75,
-              "initial_ev_capacity_kwh": 63, "source_sha256": versions, "seed": seed, "snapshot_sha256": sha256(snapshot.read_bytes()).hexdigest(),
+              "initial_ev_capacity_kwh": 63, "source_sha256": versions, "seed": seed, "data_sha256": hashes,
               "lookahead_hours": 12, "schemes": SCHEMES, "windows": []}
     print(f"Seed {seed}", flush=True)
-    jobs = [(window, history) for window in windows]
     with ProcessPoolExecutor(args.workers, mp_context=multiprocessing.get_context("spawn")) as pool:
         for row in pool.map(compare, jobs):
             report["windows"].append(row)

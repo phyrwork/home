@@ -1,4 +1,10 @@
-# Recorder snapshot for battery planner comparisons
+# Recorder data for battery planner comparisons
+
+## Fixed tests and benchmarks
+
+The tracked `fixed.json.gz` is the offline input for the five fixed windows and recorder unit tests. It contains normalized settlement rows, as-of rate and forecast updates, dispatch intervals, permissions, prior-day PV, and selected independent meter samples for the metering assertions. Account identifiers, original HA metadata, recorder IDs and unrelated entities are excluded. Cumulative charger readings are rebased, preserving differences. UTC timestamps are retained because tariff and dispatch boundaries are part of the test.
+
+## On-demand fuzz source
 
 The compressed JSON Lines file is an offline extract of the battery-control entities from a single SQLite read transaction. Run the accompanying SQL with the SQLite CLI against a read-only Home Assistant recorder. It preserves recorder state and attribute revisions, unavailable and unknown states, and meter statistics. It includes inverter configuration and observed power for validation. Using historical home-battery commands or realised grid flows as the counterfactual dispatch would bias a planner comparison.
 
@@ -49,7 +55,7 @@ PYTHONPATH=deployment/files deployment/.venv/bin/python deployment/tests/recorde
   --workers 4 --random-count 6 --evenings --report /tmp/planner-comparison.json
 ```
 
-Supply `--seed` to repeat a draw. The ordinary random sample balances duration bands in groups of three. The optional evening panel samples one noon-to-noon window for each observed count of separate discounted periods between noon and 23:30. This groups by the fused price used for settlement. Dispatch on/off transitions have their own fixed tests.
+Random and evening-window runs fetch the currently retained recorder history over read-only SSH into a private temporary directory and remove the export after loading. Fixed-only runs use the Git fixture without SSH. For a reproducible fuzz draw supply both `--seed` and `--snapshot /private/path/to/export.jsonl.gz`; a seed alone reproduces a draw only while coverage is identical. The report records the digest of each input. The ordinary random sample balances duration bands in groups of three. The optional evening panel samples one noon-to-noon window for each observed count of separate discounted periods between noon and 23:30. This groups by the fused price used for settlement. Dispatch on/off transitions have their own fixed tests.
 
 Dispatch, authorisation, price and solar forecast updates and half-hour boundaries trigger replanning. Between updates all schemes execute scheduled controls exactly and coalesce internally triggered replans closer than one minute. Each run cold-starts unforced from recorded house energy. Site demand uses the existing non-EV profile. For PV, use the latest published forecast for the target hour when available, split evenly over both halves. Otherwise use the previous day's measured half-hour or zero if missing. Settlement uses the recorded solar meter. Actual EV demand is common metered energy averaged over each half-hour. Four bins on 13 November bridge a charger-power outage by interpolation of the cumulative meter. Import/export prices for settlement use the midpoint fused rate. An intra-half-hour decision currently receives simulated house energy derived from the whole half-hour’s mean demand and generation. A later charger start can therefore affect the simulated state before the recorded start. Treat these costs as sensitivity results until the physical replay follows meter events in timestamp order.
 
