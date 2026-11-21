@@ -149,13 +149,15 @@ class Simulator:
             requested_power = requested
         charge = min(max(requested_power, _ZERO), battery.maximum_charge_power)
         discharge = min(max(-requested_power, _ZERO), battery.maximum_discharge_power)
-        headroom = battery.battery_capacity - state.battery_energy
-        usable = max(_ZERO, state.battery_energy - battery.minimum_energy)
+        ceiling = battery.battery_capacity
+        floor = battery.minimum_energy
         if control.target_energy is not None and requested is not None:
             if requested > 0:
-                headroom = control.target_energy - state.battery_energy
+                ceiling = control.target_energy
             else:
-                usable = min(usable, state.battery_energy - control.target_energy)
+                floor = max(floor, control.target_energy)
+        headroom = ceiling - state.battery_energy
+        usable = max(_ZERO, state.battery_energy - floor)
         if headroom == 0:
             charge = _ZERO
         if usable == 0:
@@ -178,11 +180,23 @@ class Simulator:
         ac_to_floor = usable * battery.discharge_efficiency
         charged = min(ac_to_full, charge * hours)
         discharged = min(ac_to_floor, discharge * hours)
-        stored = headroom if charged == ac_to_full else charged * battery.charge_efficiency
-        withdrawn = usable if discharged == ac_to_floor else discharged / battery.discharge_efficiency
+        # Keep the input precision for a hold and the installable endpoint
+        # for saturation. Even adding Decimal(0) can round an observation
+        # beyond the specified capacity under the active Decimal context.
+        energy = state.battery_energy
+        if charged > 0:
+            if charged == ac_to_full:
+                energy = ceiling
+            else:
+                energy = Energy(min(ceiling, max(energy, energy + charged * battery.charge_efficiency)))
+        elif discharged > 0:
+            if discharged == ac_to_floor:
+                energy = floor
+            else:
+                energy = Energy(max(floor, min(energy, energy - discharged / battery.discharge_efficiency)))
         grid = house + ev_load + charged - pv - discharged
         next_state = SimulationState(
-            at=end, battery_energy=Energy(state.battery_energy + stored - withdrawn),
+            at=end, battery_energy=energy,
             ev_battery_energy=ev_energy, ev_energy_remainder=remainder, qualified_grid_charging_until=expiry if expiry and expiry > end else None,
         )
         return SimulatedInterval(

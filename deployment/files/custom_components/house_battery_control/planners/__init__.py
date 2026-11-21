@@ -3,6 +3,7 @@
 from .errors import InfeasiblePlanError, PlanningError, PlanningRequestError
 from .legacy import LegacyPlanner
 from .planner import Planner
+from .search import ControlDomain, SearchPlanner, SearchReport
 from .simulator import Simulator
 from .types import (
     EV,
@@ -37,6 +38,9 @@ __all__ = [
     "PlanningRequestError",
     "Planner",
     "LegacyPlanner",
+    "SearchPlanner",
+    "SearchReport",
+    "ControlDomain",
     "Simulator",
     "EV",
     "EVParameters",

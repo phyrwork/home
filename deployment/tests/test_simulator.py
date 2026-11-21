@@ -521,3 +521,37 @@ def test_ev_completion_is_independent_of_house_control_partitions(
         assert last_ev.end.ev_battery_energy == energy(capacity)
         assert sum(row.battery_charge for row in trace) == Decimal(house_charge)
     assert results[0] == results[1]
+
+
+def test_high_precision_capacity_survives_hold_and_tiny_discharge() -> None:
+    """An input above the context precision remains within capacity at every boundary."""
+    base = request()
+    capacity = energy("10.000000000000000000000000009")
+    params = base.simulator_params
+    forecast = tuple(replace(params.forecast[0], interval=interval) for interval in (span(0, 30), span(30, 60)))
+    params = replace(params, forecast=forecast, battery_parameters=replace(params.battery_parameters,
+                                                                           battery_capacity=capacity))
+    simulator = Simulator(params)
+    initial = SimulationState(START, capacity, None, None)
+    held = simulator.step(initial, ScheduleInterval(params.horizon, power("0")))
+    assert all(row.end.battery_energy == capacity and row.battery_charge == row.battery_discharge == 0
+               for row in held)
+    discharged = simulator.step(initial, ScheduleInterval(params.horizon, power("-1e-30"), energy("1")))
+    assert all(row.end.battery_energy <= row.start.battery_energy <= capacity for row in discharged)
+
+    from planners.search import SearchPlanner
+    req = replace(base, simulator_params=params, state=replace(base.state, battery_energy=Observation(capacity, START)))
+    result = SearchPlanner(allow_uncertified=True).plan(req)
+    assert result.simulation[-1].end.at == params.horizon.end
+
+
+def test_unforced_saturation_preserves_high_precision_floor() -> None:
+    """House demand may discharge down to the exact physical floor."""
+    req = request()
+    floor = energy("1.000000000000000000000000009")
+    params = req.simulator_params
+    params = replace(params, battery_parameters=replace(params.battery_parameters, minimum_energy=floor))
+    initial = SimulationState(START, energy("2"), None, None)
+    rows = Simulator(params).step(initial, ScheduleInterval(params.horizon, None))
+    assert rows[-1].end.battery_energy == floor
+    assert all(row.end.battery_energy >= floor for row in rows)

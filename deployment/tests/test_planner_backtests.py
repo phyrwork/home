@@ -4,8 +4,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from time import perf_counter_ns
 from typing import TypeVar
 import sys
+import tracemalloc
 
 import pytest
 import yaml
@@ -15,10 +17,11 @@ try:
     from planners import (
         BatteryParameters, BatteryPolicy, Efficiency, Energy, EnergyTargetRange, EVParameters,
         EVState, ForecastInterval, GridChargingWindow, Interval, LegacyPlanner, Observation,
-        Planner, PlanningRequest, Power, Price, ScheduleInterval, SimulatedInterval, SimulationState,
+        Planner, PlanningRequest, PlanningResult, Power, Price, ScheduleInterval, SimulatedInterval, SimulationState,
         Simulator, SimulatorParams, State, TariffClassification,
     )
     from planners.legacy import CycleMemory
+    from planners.search import SearchPlanner
 finally:
     sys.path.pop(0)
 
@@ -118,7 +121,53 @@ def score(rows: tuple[SimulatedInterval, ...], params: SimulatorParams,
 def report(name: str, target: TerminalTarget, actual: Score) -> None:
     eligibility = "eligible" if actual.comparable_cost is not None else "excluded"
     print(f"{name}: {target.energy} kWh by {target.deadline.isoformat()}, "
-          f"shortfall {actual.shortfall:.4f} kWh, net £{actual.net:.4f}, adjusted £{actual.adjusted_cost:.4f}, target comparison {eligibility}")
+          f"shortfall {actual.shortfall:.4f} kWh, import £{actual.imports:.4f}, export revenue £{actual.revenue:.4f}, "
+          f"wear £{actual.wear:.4f}, net £{actual.net:.4f}, adjusted £{actual.adjusted_cost:.4f}, "
+          f"target comparison {eligibility}")
+
+
+class TimedPlanner(Planner[StrategyState]):
+    """Collect wall time around each ordinary plan call in one scenario."""
+
+    def __init__(self, planner: Planner[StrategyState]) -> None:
+        self.planner = planner
+        self.times_ns: list[int] = []
+        self.first_request: PlanningRequest[StrategyState] | None = None
+
+    def plan(self, request: PlanningRequest[StrategyState]) -> PlanningResult[StrategyState]:
+        if self.first_request is None:
+            self.first_request = request
+        start = perf_counter_ns()
+        result = self.planner.plan(request)
+        self.times_ns.append(perf_counter_ns() - start)
+        return result
+
+
+def compare(name: str, target: TerminalTarget, legacy: Score, search: Score,
+            legacy_planner: TimedPlanner, search_planner: TimedPlanner) -> None:
+    report(f"{name} search", target, search)
+    print(f"Search savings vs legacy: operating £{legacy.net - search.net:.4f}, "
+          f"inventory-adjusted £{legacy.adjusted_cost - search.adjusted_cost:.4f}")
+    for label, planner in (("legacy", legacy_planner), ("search", search_planner)):
+        times = planner.times_ns
+        print(f"{label}: {len(times)} plan calls, {sum(times) / 1e9:.3f} s total, "
+              f"{sum(times) / len(times) / 1e6:.3f} ms mean, {max(times) / 1e6:.3f} ms max")
+    # Re-evaluate only the opening forecast, outside the measured plan calls.
+    assert isinstance(search_planner.planner, SearchPlanner) and search_planner.first_request is not None
+    tracemalloc.start()
+    try:
+        opening = search_planner.planner.search(search_planner.first_request)
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    gap = "unknown" if opening.gap is None else f"£{float(opening.gap):.6g}"
+    print(f"Opening search ({opening.domain}): {opening.candidate_count} candidates, "
+          f"{opening.simulated_edges} scored edges, {opening.reached_states} graph states, {peak_bytes / 1024:.0f} KiB peak, gap upper bound {gap}")
+
+
+def timed_planners() -> tuple[TimedPlanner[CycleMemory], TimedPlanner[None]]:
+    search = SearchPlanner(cycle_phase_duration=timedelta(minutes=10), allow_uncertified=True)
+    return TimedPlanner(PLANNER), TimedPlanner(search)
 
 
 def test_hand_calculated_arbitrage() -> None:
@@ -131,12 +180,18 @@ def test_hand_calculated_arbitrage() -> None:
         (GridChargingWindow(Interval(change, end), True),), None, Power(D("7.4")), (),
     )
     req = initial_request(params, "10", None)
-    result = PLANNER.plan(req)
+    legacy, search = timed_planners()
+    result = legacy.plan(req)
     # At most 2 AC kWh can leave before the price changes. They cover
     # 0.5 load and sell 1.5. Restoring 2.5 stored kWh needs 3.125 AC kWh.
     assert result.simulation[-1].end.battery_energy == 10
     actual = score(result.simulation, params, req.battery_policy, ARBITRAGE_TARGET)
-    report("Hand-calculated arbitrage", ARBITRAGE_TARGET, actual)
+    report("Hand-calculated arbitrage legacy", ARBITRAGE_TARGET, actual)
+    searched = score(search.plan(req).simulation, params, req.battery_policy, ARBITRAGE_TARGET)
+    compare("Hand-calculated arbitrage", ARBITRAGE_TARGET, actual, searched, legacy, search)
+    # With zero terminal value both hours reward maximal discharge: 3 AC kWh
+    # exported, 1 AC kWh of load supplied and 5 stored kWh withdrawn.
+    assert searched == Score(D(0), D(".72"), D(".10"), Energy(D(5)), D("-.62"))
     assert actual == Score(D(".29"), D(".45"), D(".05"), Energy(D(0)), D(0))
     assert actual.adjusted_cost == actual.net
     assert actual.comparable_cost == D("-.11")
@@ -227,16 +282,24 @@ def replay(planner: Planner[StrategyState], req: PlanningRequest[StrategyState],
 @pytest.mark.parametrize("early", [False, True], ids=["evening-dispatch", "ev-finishes-early"])
 def test_evening_benchmark(early: bool) -> None:
     req = evening()
-    realised = replay(PLANNER, req, early)
+    legacy, search = timed_planners()
+    realised = replay(legacy, req, early)
     rows = realised.rows
     at_static = next(row.start.battery_energy for row in rows if row.start.at == STATIC)
     full = next(row.end.at for row in rows if row.end.at > STATIC and row.end.battery_energy == 24)
     pre_export = sum(row.grid_export for row in rows if row.end.at <= STATIC)
     recharge = sum(row.battery_charge for row in rows if row.start.at >= STATIC)
     cycling = sum(row.battery_discharge for row in rows if row.start.at >= full)
-    ev = sum(row.ev_consumption for row in rows)
     actual = score(rows, req.simulator_params, req.battery_policy, EV_EVENING_TARGET)
-    report("EV finishes early" if early else "Evening dispatch", EV_EVENING_TARGET, actual)
+    name = "EV finishes early" if early else "Evening dispatch"
+    report(f"{name} legacy", EV_EVENING_TARGET, actual)
+    search_replay = replay(search, req, early)
+    searched = score(search_replay.rows, req.simulator_params, req.battery_policy, EV_EVENING_TARGET)
+    compare(name, EV_EVENING_TARGET, actual, searched, legacy, search)
+    search_at_static = next(row.start.battery_energy for row in search_replay.rows if row.start.at == STATIC)
+    search_pre_export = sum(row.grid_export for row in search_replay.rows if row.end.at <= STATIC)
+    print(f"At 23:30, stored energy (legacy/search) {at_static:.3f}/{search_at_static:.3f} kWh, "
+          f"prior exports {pre_export:.3f}/{search_pre_export:.3f} kWh")
     assert actual.comparable_cost is None
     # Baselines use four decimals so incidental Decimal division rounding
     # does not obscure meaningful changes in cost or household energy flows.
@@ -258,18 +321,20 @@ def test_evening_benchmark(early: bool) -> None:
     for label, (value, normal, finished) in baselines.items():
         assert rounded(value) == D(finished if early else normal), label
     expected_ev = D("7.4") * (2 + hours(START.replace(hour=21), FINISH)) if early else D("33.3")
-    assert abs(ev - expected_ev) < D("1e-20")
-    assert rows[0].start.at == START and rows[-1].end.at == END
-    assert all(a.end == b.start for a, b in zip(rows, rows[1:]))
-    if early:
-        expiry = START.replace(hour=21, minute=30)
-        at_finish = next(row.end for row in rows if row.end.at == FINISH)
-        assert at_finish.ev_battery_energy == 63 and at_finish.qualified_grid_charging_until == expiry
-        assert any(i.start <= FINISH < i.end for i in realised.confirmed)
-        for checkpoint in IDLE_EV["steps"]:
-            at = datetime.fromisoformat(checkpoint["at"])
-            assert any(i.start <= at < i.end for i in realised.confirmed) == checkpoint["charge_allowed"]
-        assert all(row.battery_charge == 0 for row in rows if expiry <= row.start.at < STATIC)
+    for run in (realised, search_replay):
+        ev = sum(row.ev_consumption for row in run.rows)
+        assert abs(ev - expected_ev) < D("1e-20")
+        assert run.rows[0].start.at == START and run.rows[-1].end.at == END
+        assert all(a.end == b.start for a, b in zip(run.rows, run.rows[1:]))
+        if early:
+            expiry = START.replace(hour=21, minute=30)
+            at_finish = next(row.end for row in run.rows if row.end.at == FINISH)
+            assert at_finish.ev_battery_energy == 63 and at_finish.qualified_grid_charging_until == expiry
+            assert any(i.start <= FINISH < i.end for i in run.confirmed)
+            for checkpoint in IDLE_EV["steps"]:
+                at = datetime.fromisoformat(checkpoint["at"])
+                assert any(i.start <= at < i.end for i in run.confirmed) == checkpoint["charge_allowed"]
+            assert all(row.battery_charge == 0 for row in run.rows if expiry <= row.start.at < STATIC)
 
 
 @dataclass(frozen=True)
@@ -388,9 +453,12 @@ def test_recorder_history(source: str, start_text: str, hours_long: int, soc: st
     # initial inventory at the cutoff; completed morning cases require full.
     target = TerminalTarget(Energy(D("3.21536") if hours_long == 16 else D("32.1536")), end)
     slots = history_slots(source, start, end)
-    actual = historical_replay(PLANNER, slots, D(soc), target)
+    legacy, search = timed_planners()
+    actual = historical_replay(legacy, slots, D(soc), target)
+    searched = historical_replay(search, slots, D(soc), target)
     baseline = historical_replay(None, slots, D(soc), target)
-    report(start_text, target, actual)
+    report(f"{start_text} legacy", target, actual)
+    compare(start_text, target, actual, searched, legacy, search)
     saving = baseline.adjusted_cost - actual.adjusted_cost
     assert saving.quantize(D(".0001")) == D(adjusted_saving)
     assert actual.net.quantize(D(".0001")) == D(net)
