@@ -1,0 +1,1685 @@
+{
+  "cold_start": "unforced",
+  "finite_ev_arrival_soc_percent": 75,
+  "initial_ev_capacity_kwh": 63,
+  "source_sha256": {
+    "files/custom_components/house_battery_control/planners/__init__.py": "93142e88627c987a4a6d14a7675ac04a65e15b22f8a5a07ec99ed1d9b7f1fdf1",
+    "files/custom_components/house_battery_control/planners/bounds.py": "3adcc9a75ea111f5f56352db35a21171de4a773eeb46c8cdb4da2bfbf9e7d0bc",
+    "files/custom_components/house_battery_control/planners/certificate.py": "8ce85272d7c0caa9a09b1dba28ff2df8fa38b070983d5a05676fde593dee1969",
+    "files/custom_components/house_battery_control/planners/errors.py": "774c9009c9d9274e36c33c89843c51b692ab2ee79ebb6f450cae393880801897",
+    "files/custom_components/house_battery_control/planners/legacy.py": "44719387a337ed35cd7905e7810585f59cf6d11aaafb35239812f429ab8b3f82",
+    "files/custom_components/house_battery_control/planners/operating_cost.py": "7f638256d77df621e6928c4251fbd71d3d303b0652c41c90d93780557f38ae3e",
+    "files/custom_components/house_battery_control/planners/planner.py": "a385f0c95bc0a50d9511f1e14e0fe920f9903d1c5261244e4df48cb868d32790",
+    "files/custom_components/house_battery_control/planners/reference.py": "727b0e6aeee50c344e0c31fd53e4268026f39a248b290d6696b4146442cead7a",
+    "files/custom_components/house_battery_control/planners/refinement.py": "26da60deb47a071e9dac6ecc05daee052bc91cea0957ddd7a8d240dc6da4fc7c",
+    "files/custom_components/house_battery_control/planners/relaxation.py": "cecb62b48d596201bfbd80403ab53fcaa15a8f0bc8524133490877e5945301a7",
+    "files/custom_components/house_battery_control/planners/search.py": "b5e02f00684acde7472f11d1d893773a1703f056e50d9a602067ce60c368a60c",
+    "files/custom_components/house_battery_control/planners/simulator.py": "4087ea9693bc3b1eeba291ed69c11ec82ce95f6767d419b9efe10dea5c3d9cb3",
+    "files/custom_components/house_battery_control/planners/types.py": "d8d0dbdad3cbcebf97c5f86e0412bc073cb46e7e267bc75c6b22e72796046cb4",
+    "tests/recorder_comparison.py": "7b49e49fe023c0536df80831869283a8ad6291b1b29442852022ecf68fc75d02",
+    "tests/recorder_history.py": "09bb7f460682672a503a28c61f3d89172ac42bd7567a36c3ec46085a21054faa",
+    "tests/recorder_replay.py": "e57a71fa156610c87720120eb95fb689f3663e71f6efc988dbdb74601dda150f",
+    "tests/planner_backtest.py": "1d2e7892fbaccda1398a1e2fef02b40e0b3dec9269ea2819f8568320337bb7a2",
+    "files/custom_components/house_battery_control/planner.py": "b91db489e080a0584699b992ff05110ead0e32c40aeb40d50f38a8363c3cba39"
+  },
+  "seed": 12716827361632245666,
+  "snapshot_sha256": "d247c1c1e1857d299f1570655d6c069d05028735162e3a3130c4d30fe702f9c7",
+  "lookahead_hours": 12,
+  "schemes": [
+    "legacy",
+    "assumed_ev_soc",
+    "infinite_ev"
+  ],
+  "windows": [
+    {
+      "label": "split_12",
+      "start": "2026-11-12 16:00:00+00:00",
+      "end": "2026-11-13 16:00:00+00:00",
+      "hours": "24",
+      "scores": {
+        "legacy": {
+          "net": "0.6320744406081440561165925213",
+          "imports": "5.467459555205871559860655453",
+          "revenue": "5.630397850235218946336256544",
+          "wear": "0.7950127356374914425921936123",
+          "opening_energy": "7.716864",
+          "closing_energy": "8.281166391337719298245614023",
+          "minimum_energy": "5.865402790636815813125958660",
+          "ev_consumption": "25.34934172652989925603181237",
+          "pre_static_export": "10.41006684596023638299739196",
+          "pre_static_charge": "12.95233895694444444444444444",
+          "static_discharge": "1.102308561069221208565205622",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.866482464569329366001613701"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 145,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "2.095641018176077217502056166",
+          "imports": "5.500819561173338514297012604",
+          "revenue": "3.932019734424337132093919237",
+          "wear": "0.5268411914270758352989627995",
+          "opening_energy": "7.716864",
+          "closing_energy": "23.79149174622168053310198556",
+          "minimum_energy": "4.134863285646403534952334743",
+          "ev_consumption": "25.34934172652989925603181237",
+          "pre_static_export": "11.83994320362070941036718916",
+          "pre_static_charge": "12.95233895694444444444444443",
+          "static_discharge": "0.09589701377197579468410262314",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 226,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2475821565577586302338474312"
+          }
+        },
+        "infinite_ev": {
+          "net": "2.089028226355901778905564905",
+          "imports": "5.500819561173338514297012572",
+          "revenue": "3.939751614091003798760585905",
+          "wear": "0.5279602792735670633691382381",
+          "opening_energy": "7.716864",
+          "closing_energy": "23.72366824037372731672771655",
+          "minimum_energy": "4.134863285646403534952334743",
+          "ev_consumption": "25.34934172652989925603181237",
+          "pre_static_export": "11.83994320362070941036718917",
+          "pre_static_charge": "12.95233895694444444444444444",
+          "static_discharge": "0.09589701377197579468410262314",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 129,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2475580148415816528379924847"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "146.3566577567933161385463645",
+        "infinite_ev": "145.6953785747757722788972384"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-12 16:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-12 16:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 4
+    },
+    {
+      "label": "split_13",
+      "start": "2026-11-13 12:00:00+00:00",
+      "end": "2026-11-14 12:00:00+00:00",
+      "hours": "24",
+      "scores": {
+        "legacy": {
+          "net": "0.1532775285613360645497972273",
+          "imports": "4.483844653786725699142949182",
+          "revenue": "5.048484998346129910188908321",
+          "wear": "0.7179178731207402755957563663",
+          "opening_energy": "7.716864",
+          "closing_energy": "7.716863998538011695906432772",
+          "minimum_energy": "5.392989484119165404774155336",
+          "ev_consumption": "17.37197843264375019454675833",
+          "pre_static_export": "5.447406886217320506018089158",
+          "pre_static_charge": "7.472854669444444444444444444",
+          "static_discharge": "1.114161320105134643775819012",
+          "energy_at_static_start": [
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.856740995429638584136042456"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 143,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-0.0750292462660695961533191416",
+          "imports": "4.480860258255893261841752399",
+          "revenue": "5.302676901059464190769395974",
+          "wear": "0.7467873965375013327743244334",
+          "opening_energy": "7.716864",
+          "closing_energy": "5.466112",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "17.37197843264375019454675833",
+          "pre_static_export": "11.90363170735021832055455364",
+          "pre_static_charge": "7.472854669444444444444444445",
+          "static_discharge": "0.08060066821460976919615906491",
+          "energy_at_static_start": [
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.252269815998080626476946409"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 126,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2668594380075523701333333351"
+          }
+        },
+        "infinite_ev": {
+          "net": "-0.0211769333666643204561907287",
+          "imports": "4.496988946176324647591819181",
+          "revenue": "5.253288775757993856345943756",
+          "wear": "0.7351228962150048882979338463",
+          "opening_energy": "7.716864",
+          "closing_energy": "6.172862347795546671237848457",
+          "minimum_energy": "3.312832190300655072406189084",
+          "ev_consumption": "17.37197843264375019454675833",
+          "pre_static_export": "13.60108469145071263049433397",
+          "pre_static_charge": "7.472854669444444444444444444",
+          "static_discharge": "0.08061018136603197276652965640",
+          "energy_at_static_start": [
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.252458881687166953808224452"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 127,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2668650402403648701333333353"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-22.83067748274056607031163689",
+        "infinite_ev": "-17.4454461928000385005987956"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-13 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-13 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 1
+    },
+    {
+      "label": "late_15",
+      "start": "2026-11-15 16:00:00+00:00",
+      "end": "2026-11-16 16:00:00+00:00",
+      "hours": "24",
+      "scores": {
+        "legacy": {
+          "net": "1.429611428640999878322301295",
+          "imports": "4.790696822513988774371673445",
+          "revenue": "3.891460677666934823442231231",
+          "wear": "0.5303752837939459273928590806",
+          "opening_energy": "7.395328",
+          "closing_energy": "8.011700202978245616932748543",
+          "minimum_energy": "4.586934935904520263409974612",
+          "ev_consumption": "28.35257874442244387772499997",
+          "pre_static_export": "3.126356566166345663295326987",
+          "pre_static_charge": "5.763294263888888888888888888",
+          "static_discharge": "1.219121182626471682254722223",
+          "energy_at_static_start": [
+            [
+              "2026-11-15 23:30:00+00:00",
+              "6.087647427716173951423665503"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 109,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "1.296731875373027118560521880",
+          "imports": "4.936879414042036350887542678",
+          "revenue": "4.203286901659646638511944888",
+          "wear": "0.5631393629906374061849240900",
+          "opening_energy": "7.395328",
+          "closing_energy": "5.466112",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "28.35257874442244387772499997",
+          "pre_static_export": "4.465630630758581728486121334",
+          "pre_static_charge": "5.763294263888888888888888888",
+          "static_discharge": "0.09447430551474823853296947626",
+          "energy_at_static_start": [
+            [
+              "2026-11-15 23:30:00+00:00",
+              "5.432046243898989700044127452"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 134,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2460341722006352333097954024"
+          }
+        },
+        "infinite_ev": {
+          "net": "1.297010674860064978650503669",
+          "imports": "4.928601062528082748453019401",
+          "revenue": "4.191011041025517769802515732",
+          "wear": "0.5594206533574999999999999998",
+          "opening_energy": "7.395328",
+          "closing_energy": "5.466112",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "28.35257874442244387772499997",
+          "pre_static_export": "4.465630630758581728486121334",
+          "pre_static_charge": "5.763294263888888888888888888",
+          "static_discharge": "2.045713579848693904476944445",
+          "energy_at_static_start": [
+            [
+              "2026-11-15 23:30:00+00:00",
+              "5.432046243898989700044127452"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 106,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2678726813501598701333333345"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-13.2879553267972759761779415",
+        "infinite_ev": "-13.2600753780934899671797626"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-15 16:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-15 16:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "unusual_19",
+      "start": "2026-11-19 05:30:00+00:00",
+      "end": "2026-11-20 05:30:00+00:00",
+      "hours": "24",
+      "scores": {
+        "legacy": {
+          "net": "3.963331996788522624969852184",
+          "imports": "5.728106716505483953657967710",
+          "revenue": "2.124672460112424249267705983",
+          "wear": "0.3598977403954629205795904565",
+          "opening_energy": "3.21536",
+          "closing_energy": "32.14001347902412280701754386",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "28.82584856544438823440000001",
+          "pre_static_export": "12.82431745420334433504244629",
+          "pre_static_charge": "13.99308179305555555555555556",
+          "static_discharge": "1.097094775106332874266917744",
+          "energy_at_static_start": [
+            [
+              "2026-11-19 23:30:00+00:00",
+              "5.860352552525061746398290882"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 152,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "3.910185497109104765680606244",
+          "imports": "5.867080570071684244691977497",
+          "revenue": "2.307830809157481704842375225",
+          "wear": "0.3509357361949022258310039724",
+          "opening_energy": "3.21536",
+          "closing_energy": "32.06079159305037955285812971",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "28.82584856544438823440000001",
+          "pre_static_export": "12.73738740727497009029095708",
+          "pre_static_charge": "13.99308179305555555555555557",
+          "static_discharge": "0.08958522420847229905169451520",
+          "energy_at_static_start": [
+            [
+              "2026-11-19 23:30:00+00:00",
+              "5.342967952889843916739979948"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 145,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2788781135814968754286455841"
+          }
+        },
+        "infinite_ev": {
+          "net": "3.661302554540739316564133862",
+          "imports": "5.742329352892768982844458153",
+          "revenue": "2.452151015553137528213537969",
+          "wear": "0.3711242172011078619332136779",
+          "opening_energy": "3.21536",
+          "closing_energy": "29.52202105263157894736842105",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "28.82584856544438823440000001",
+          "pre_static_export": "11.44644637052843326781569924",
+          "pre_static_charge": "13.99308179305555555555555556",
+          "static_discharge": "2.957019994444444444444444444",
+          "energy_at_static_start": [
+            [
+              "2026-11-19 23:30:00+00:00",
+              "6.943842673719406560134843545"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 139,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2477585663543825448609418293"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-5.3146499679417859289245940",
+        "infinite_ev": "-30.2029442247783308405718322"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-19 09:09:53.544482+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "5",
+            "32.153600"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-19 09:09:53.544482+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "5",
+            "32.153600"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "continuous_72h",
+      "start": "2026-11-12 00:00:00+00:00",
+      "end": "2026-11-15 00:00:00+00:00",
+      "hours": "72",
+      "scores": {
+        "legacy": {
+          "net": "-0.654059687297216530145596700",
+          "imports": "12.02566889932253233375515645",
+          "revenue": "14.68933486079897354615702953",
+          "wear": "2.009606274179224682256276380",
+          "opening_energy": "11.896832",
+          "closing_energy": "8.183486659779001646045077806",
+          "minimum_energy": "5.392989484948843767347254728",
+          "ev_consumption": "42.66932025560081631283597903",
+          "pre_static_export": "21.96868685693460541584625895",
+          "pre_static_charge": "27.66619619027777777777777778",
+          "static_discharge": "5.211908267404002162026210871",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.866482464569329366001613691"
+            ],
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.856740996259316946709141846"
+            ],
+            [
+              "2026-11-14 23:30:00+00:00",
+              "5.851240576354798931093811859"
+            ]
+          ],
+          "first_command_power": "5",
+          "decisions": 417,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-0.853116156220566469984241885",
+          "imports": "12.14521306678599429008345110",
+          "revenue": "15.00663961721698149227699829",
+          "wear": "2.008310394210420732209305305",
+          "opening_energy": "11.896832",
+          "closing_energy": "6.987320667022068281271148987",
+          "minimum_energy": "4.121419531984587060899468315",
+          "ev_consumption": "42.66932025560081631283597903",
+          "pre_static_export": "36.75862902343485849347042910",
+          "pre_static_charge": "27.66619619027777777777777777",
+          "static_discharge": "3.113722505874565392245801000",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ],
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.343036156289244546831940266"
+            ],
+            [
+              "2026-11-14 23:30:00+00:00",
+              "4.655074583597865566319883040"
+            ]
+          ],
+          "first_command_power": "5",
+          "decisions": 447,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2695430564398440368000000024"
+          }
+        },
+        "infinite_ev": {
+          "net": "-0.820726208935456590732770827",
+          "imports": "12.14537063298313390540835286",
+          "revenue": "14.96752040164420346402920159",
+          "wear": "2.001423559725612967888077903",
+          "opening_energy": "11.896832",
+          "closing_energy": "7.348181343259407393357698696",
+          "minimum_energy": "4.121419531984587060899468315",
+          "ev_consumption": "42.66932025560081631283597903",
+          "pre_static_export": "35.94198532647520686476283102",
+          "pre_static_charge": "27.66619619027777777777777778",
+          "static_discharge": "3.116566563179259968369323899",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ],
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.399559388222072969365233234"
+            ],
+            [
+              "2026-11-14 23:30:00+00:00",
+              "5.015935259835204678406432749"
+            ]
+          ],
+          "first_command_power": "5",
+          "decisions": 345,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2599351208882815368000000020"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-6.6352156307783313279548395",
+        "infinite_ev": "-5.555550721274668686239137567"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-12 02:00:00+00:00",
+          "legacy_power_target": [
+            "5",
+            "32.153600"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-12 02:00:00+00:00",
+          "legacy_power_target": [
+            "5",
+            "32.153600"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 4
+    },
+    {
+      "label": "random_6h_band",
+      "start": "2026-11-16 01:30:00+00:00",
+      "end": "2026-11-16 12:30:00+00:00",
+      "hours": "11",
+      "scores": {
+        "legacy": {
+          "net": "-0.1704671067561697394488417938",
+          "imports": "2.609414059258262118331697475",
+          "revenue": "3.189082743067063436727907690",
+          "wear": "0.4092015770526315789473684212",
+          "opening_energy": "14.46912",
+          "closing_energy": "8.038399999247076023391812862",
+          "minimum_energy": "8.038399999247076023391812862",
+          "ev_consumption": "19.23564543797702736417499998",
+          "pre_static_export": "0",
+          "pre_static_charge": "0",
+          "static_discharge": "0.6638151805555555555555555555",
+          "energy_at_static_start": [],
+          "first_command_power": "5",
+          "decisions": 47,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-0.4001093490532170313217661943",
+          "imports": "2.559435382742177619314784403",
+          "revenue": "3.399888283795394650636550597",
+          "wear": "0.4403435519999999999999999997",
+          "opening_energy": "14.46912",
+          "closing_energy": "5.466112",
+          "minimum_energy": "5.466112",
+          "ev_consumption": "19.23564543797702736417499998",
+          "pre_static_export": "0",
+          "pre_static_charge": "0",
+          "static_discharge": "0.06974271827060011774541168030",
+          "energy_at_static_start": [],
+          "first_command_power": "5",
+          "decisions": 69,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2460341722133342339383898402"
+          }
+        },
+        "infinite_ev": {
+          "net": "-0.4106769450750744376842184192",
+          "imports": "2.572351333435558893757781579",
+          "revenue": "3.423371830510633331441999998",
+          "wear": "0.4403435519999999999999999998",
+          "opening_energy": "14.46912",
+          "closing_energy": "5.466112",
+          "minimum_energy": "5.466112",
+          "ev_consumption": "19.23564543797702736417499998",
+          "pre_static_export": "0",
+          "pre_static_charge": "0",
+          "static_discharge": "0E-28",
+          "energy_at_static_start": [],
+          "first_command_power": "5",
+          "decisions": 41,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2460341721913119142561403536"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-50.10376195571940913591077829",
+        "infinite_ev": "-52.40941926957920688771853645"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-16 05:13:22.974316+00:00",
+          "legacy_power_target": [
+            "-5",
+            "5.466112"
+          ],
+          "search_power_target": [
+            "5",
+            "32.153600"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-16 05:00:00+00:00",
+          "legacy_power_target": [
+            "5",
+            "32.153600"
+          ],
+          "search_power_target": [
+            "0",
+            null
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "random_48h_band",
+      "start": "2026-11-14 08:30:00+00:00",
+      "end": "2026-11-16 19:30:00+00:00",
+      "hours": "59",
+      "scores": {
+        "legacy": {
+          "net": "-0.002534565778770350961908601",
+          "imports": "8.664753893498591177002523915",
+          "revenue": "10.01682488661063241903240103",
+          "wear": "1.349536427333270891067968514",
+          "opening_energy": "18.649088",
+          "closing_energy": "10.04590009028143275140058479",
+          "minimum_energy": "4.776013297855485175582489228",
+          "ev_consumption": "43.84626557219422192723749998",
+          "pre_static_export": "9.416509553645001743107805367",
+          "pre_static_charge": "16.98576734583333333333333334",
+          "static_discharge": "2.305010436911673547495464017",
+          "energy_at_static_start": [
+            [
+              "2026-11-14 23:30:00+00:00",
+              "5.851240576354798931093811839"
+            ],
+            [
+              "2026-11-15 23:30:00+00:00",
+              "6.088368040895856059287957340"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 297,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-0.008201168779365826214813956",
+          "imports": "9.218031049127972272097304478",
+          "revenue": "10.61072043235969226447345742",
+          "wear": "1.384488214452354166161338986",
+          "opening_energy": "18.649088",
+          "closing_energy": "7.950271121221315789438596491",
+          "minimum_energy": "3.759782927825568120420879094",
+          "ev_consumption": "43.84626557219422192723749998",
+          "pre_static_export": "9.566777524717370911687327765",
+          "pre_static_charge": "16.98576734583333333333333334",
+          "static_discharge": "0.5650814667249260536162820222",
+          "energy_at_static_start": [
+            [
+              "2026-11-14 23:30:00+00:00",
+              "4.633785327456035622869493177"
+            ],
+            [
+              "2026-11-15 23:30:00+00:00",
+              "5.434121141992819770620789667"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 301,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2485892717059898701333333350"
+          }
+        },
+        "infinite_ev": {
+          "net": "-0.129185653273378625407551219",
+          "imports": "9.028864596046396576873732105",
+          "revenue": "10.53885759144118599175554648",
+          "wear": "1.380807342121410789474263156",
+          "opening_energy": "18.649088",
+          "closing_energy": "7.950271121221315789438596491",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "43.84626557219422192723749998",
+          "pre_static_export": "8.862995294874652502071833802",
+          "pre_static_charge": "16.98576734583333333333333334",
+          "static_discharge": "2.515980979967229103051019572",
+          "energy_at_static_start": [
+            [
+              "2026-11-14 23:30:00+00:00",
+              "4.633325202660799695284990253"
+            ],
+            [
+              "2026-11-15 23:30:00+00:00",
+              "5.432046243898989700044127452"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 273,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2678726813501598701333333345"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-0.2305058847699854340164890169",
+        "infinite_ev": "-5.151908643848472180839699715"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-14 08:30:00+00:00",
+          "legacy_power_target": [
+            "-5",
+            "6.752256"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-14 08:30:00+00:00",
+          "legacy_power_target": [
+            "-5",
+            "6.752256"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "random_24h_band",
+      "start": "2026-11-12 05:30:00+00:00",
+      "end": "2026-11-14 00:30:00+00:00",
+      "hours": "43",
+      "scores": {
+        "legacy": {
+          "net": "-1.077380024067767899485429309",
+          "imports": "7.289178768437320604330925147",
+          "revenue": "9.716651196864197414986760580",
+          "wear": "1.350092404359108911170406124",
+          "opening_energy": "31.832064",
+          "closing_energy": "10.56548322149221615209132066",
+          "minimum_energy": "5.392989484948843767347254728",
+          "ev_consumption": "33.98740971355042720856514571",
+          "pre_static_export": "15.85747373078866800012659221",
+          "pre_static_charge": "20.42519362638888888888888889",
+          "static_discharge": "1.104545538118800296785469078",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.866482464569329366001613691"
+            ],
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.856740996259316946709141846"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 268,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-1.171483483065614017964155703",
+          "imports": "7.378612600776418218495467735",
+          "revenue": "9.896413442205817095309902702",
+          "wear": "1.346317358363784858850279264",
+          "opening_energy": "31.832064",
+          "closing_energy": "10.05177838152214375221411908",
+          "minimum_energy": "4.121419531984587060899468315",
+          "ev_consumption": "33.98740971355042720856514571",
+          "pre_static_export": "30.80030536471998681554205136",
+          "pre_static_charge": "20.42519362638888888888888888",
+          "static_discharge": "0.09813399082155488290436607942",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ],
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.343036156289244546831940266"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 321,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2695430564398440368000000024"
+          }
+        },
+        "infinite_ev": {
+          "net": "-1.170520447549814801292355270",
+          "imports": "7.382904666697453863513272557",
+          "revenue": "9.898809839284161854684107756",
+          "wear": "1.345384725036893189878479929",
+          "opening_energy": "31.832064",
+          "closing_energy": "10.10830161345497217474741205",
+          "minimum_energy": "4.121419531984587060899468315",
+          "ev_consumption": "33.98740971355042720856514571",
+          "pre_static_export": "30.75584300981730425477153792",
+          "pre_static_charge": "20.42519362638888888888888889",
+          "static_discharge": "0.09813399082155488290436607942",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ],
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.399559388222072969365233234"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 219,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2535586514961655566976709735"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-5.252286083600713589510310363",
+        "infinite_ev": "-5.198535264114245682247030381"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-12 05:30:00+00:00",
+          "legacy_power_target": [
+            "-5",
+            "6.430720"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-12 05:30:00+00:00",
+          "legacy_power_target": [
+            "-5",
+            "6.430720"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 4
+    },
+    {
+      "label": "random_6h_band",
+      "start": "2026-11-15 01:30:00+00:00",
+      "end": "2026-11-15 12:30:00+00:00",
+      "hours": "11",
+      "scores": {
+        "legacy": {
+          "net": "-1.269118649484292641123963390",
+          "imports": "1.309679599423682711691380205",
+          "revenue": "2.988645924517624475622361139",
+          "wear": "0.4098476756096491228070175439",
+          "opening_energy": "14.46912",
+          "closing_energy": "7.587441039276315789473684203",
+          "minimum_energy": "7.587441039276315789473684203",
+          "ev_consumption": "0.02946204492402777809166666664",
+          "pre_static_export": "0",
+          "pre_static_charge": "0",
+          "static_discharge": "1.097290413888888888888888889",
+          "energy_at_static_start": [],
+          "first_command_power": "5",
+          "decisions": 41,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-1.361997651213174500029025348",
+          "imports": "1.340135348739733248793668406",
+          "revenue": "3.132425111648083187419184982",
+          "wear": "0.4302921116951754385964912280",
+          "opening_energy": "14.46912",
+          "closing_energy": "6.766759319597953216374269007",
+          "minimum_energy": "6.766759319597953216374269007",
+          "ev_consumption": "0.02946204492402777809166666664",
+          "pre_static_export": "0",
+          "pre_static_charge": "0",
+          "static_discharge": "0.6568956638888888888888888890",
+          "energy_at_static_start": [],
+          "first_command_power": "5",
+          "decisions": 36,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2228681102902474735988704279"
+          }
+        },
+        "infinite_ev": {
+          "net": "-1.361997651213174500029025348",
+          "imports": "1.340135348739733248793668406",
+          "revenue": "3.132425111648083187419184982",
+          "wear": "0.4302921116951754385964912280",
+          "opening_energy": "14.46912",
+          "closing_energy": "6.766759319597953216374269007",
+          "minimum_energy": "6.766759319597953216374269007",
+          "ev_consumption": "0.02946204492402777809166666664",
+          "pre_static_export": "0",
+          "pre_static_charge": "0",
+          "static_discharge": "0.6568956638888888888888888890",
+          "energy_at_static_start": [],
+          "first_command_power": "5",
+          "decisions": 36,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2228681102902474735988704279"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-20.26450946811967830655897265",
+        "infinite_ev": "-20.26450946811967830655897265"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-15 05:00:00+00:00",
+          "legacy_power_target": [
+            "5",
+            "32.153600"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-15 05:00:00+00:00",
+          "legacy_power_target": [
+            "5",
+            "32.153600"
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "random_24h_band",
+      "start": "2026-11-16 02:30:00+00:00",
+      "end": "2026-11-17 11:30:00+00:00",
+      "hours": "33",
+      "scores": {
+        "legacy": {
+          "net": "-1.183280287945323642383745708",
+          "imports": "5.221551551235005006024103034",
+          "revenue": "7.435517879603208904151803577",
+          "wear": "1.030686040422880255743954835",
+          "opening_energy": "18.970624",
+          "closing_energy": "7.706795778860491391189630727",
+          "minimum_energy": "5.905687176573334151175679625",
+          "ev_consumption": "23.58519087783447190218333331",
+          "pre_static_export": "9.017240305111113783573853679",
+          "pre_static_charge": "10.68403597777777777777777778",
+          "static_discharge": "1.755906827705443670230326586",
+          "energy_at_static_start": [
+            [
+              "2026-11-16 23:30:00+00:00",
+              "5.907594762754502926856725154"
+            ]
+          ],
+          "first_command_power": "5",
+          "decisions": 176,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-1.226096851530342805847049411",
+          "imports": "5.159205761585297885016881564",
+          "revenue": "7.394052704325490494649659433",
+          "wear": "1.008750091209849803785728458",
+          "opening_energy": "18.970624",
+          "closing_energy": "7.105098153889532163742690060",
+          "minimum_energy": "4.167874129068538011660818713",
+          "ev_consumption": "23.58519087783447190218333331",
+          "pre_static_export": "7.091575167203861111208333333",
+          "pre_static_charge": "10.68403597777777777777777778",
+          "static_discharge": "2.753375843258473316039694094",
+          "energy_at_static_start": [
+            [
+              "2026-11-16 23:30:00+00:00",
+              "6.422732356380070371306196556"
+            ]
+          ],
+          "first_command_power": "5",
+          "decisions": 187,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2475821565355111894172229535"
+          }
+        },
+        "infinite_ev": {
+          "net": "-1.235948628053221158770395538",
+          "imports": "5.171246821765252275431965397",
+          "revenue": "7.415945541021448237988089393",
+          "wear": "1.008750091202974803785728458",
+          "opening_energy": "18.970624",
+          "closing_energy": "7.105098153889532163742690060",
+          "minimum_energy": "4.167874129068538011660818713",
+          "ev_consumption": "23.58519087783447190218333331",
+          "pre_static_export": "7.091575167203861111208333333",
+          "pre_static_charge": "10.68403597777777777777777778",
+          "static_discharge": "2.696807220833333333333333333",
+          "energy_at_static_start": [
+            [
+              "2026-11-16 23:30:00+00:00",
+              "6.422732356380070371306196556"
+            ]
+          ],
+          "first_command_power": "5",
+          "decisions": 159,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2456289951257326947487862427"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-3.1139318970923027973311784",
+        "infinite_ev": "-3.830424735119819373574533091"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-16 05:16:31.308127+00:00",
+          "legacy_power_target": [
+            "-5",
+            "5.466112"
+          ],
+          "search_power_target": [
+            "5",
+            "32.153600"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-16 05:00:00+00:00",
+          "legacy_power_target": [
+            "5",
+            "32.153600"
+          ],
+          "search_power_target": [
+            "0",
+            null
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "random_48h_band",
+      "start": "2026-11-15 21:00:00+00:00",
+      "end": "2026-11-18 18:00:00+00:00",
+      "hours": "69",
+      "scores": {
+        "legacy": {
+          "net": "3.829743297512481470249883600",
+          "imports": "15.43842302307799130547413716",
+          "revenue": "13.61344415061863390763413694",
+          "wear": "2.004764425053124072409883380",
+          "opening_energy": "5.144576",
+          "closing_energy": "10.85912356589587540037848364",
+          "minimum_energy": "3.861492589113643070471378120",
+          "ev_consumption": "89.89134613226449911277500000",
+          "pre_static_export": "28.26203523878333031521263627",
+          "pre_static_charge": "39.25453705277777777777777778",
+          "static_discharge": "8.498704900609693130262826590",
+          "energy_at_static_start": [
+            [
+              "2026-11-15 23:30:00+00:00",
+              "6.084882631513827218228511132"
+            ],
+            [
+              "2026-11-16 23:30:00+00:00",
+              "5.907594762754502926856725154"
+            ],
+            [
+              "2026-11-17 23:30:00+00:00",
+              "15.80993622012609118138034736"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 422,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "3.928198411540820417867855268",
+          "imports": "15.79783938681397610339576232",
+          "revenue": "13.84213713693170111115444619",
+          "wear": "1.972496161658545425626539138",
+          "opening_energy": "5.144576",
+          "closing_energy": "9.802701701610789152258829143",
+          "minimum_energy": "3.861492589113643070471378120",
+          "ev_consumption": "89.89134613226449911277500000",
+          "pre_static_export": "26.93609325767846639288603046",
+          "pre_static_charge": "39.25453705277777777777777778",
+          "static_discharge": "9.733060421331141085107017630",
+          "energy_at_static_start": [
+            [
+              "2026-11-15 23:30:00+00:00",
+              "5.434508776599748610910037602"
+            ],
+            [
+              "2026-11-16 23:30:00+00:00",
+              "6.422732356380070371306196556"
+            ],
+            [
+              "2026-11-17 23:30:00+00:00",
+              "14.92358523707671531551902914"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 408,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2475821565580382376989750165"
+          }
+        },
+        "infinite_ev": {
+          "net": "3.905643139097053213640277451",
+          "imports": "15.80611435712485603328240604",
+          "revenue": "13.86392893580254858041127677",
+          "wear": "1.963457717774745760769148181",
+          "opening_energy": "5.144576",
+          "closing_energy": "9.802701701610789152258829143",
+          "minimum_energy": "3.861492589113643070471378120",
+          "ev_consumption": "89.89134613226449911277500000",
+          "pre_static_export": "26.89561413085545222733276516",
+          "pre_static_charge": "39.25453705277777777777777778",
+          "static_discharge": "11.99425974651536057114361111",
+          "energy_at_static_start": [
+            [
+              "2026-11-15 23:30:00+00:00",
+              "5.434508776599748610910037602"
+            ],
+            [
+              "2026-11-16 23:30:00+00:00",
+              "6.422732356380070371306196556"
+            ],
+            [
+              "2026-11-17 23:30:00+00:00",
+              "15.54211993642978549095762564"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 379,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2679457927866182034666666686"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "3.424525705333528612799014539",
+        "infinite_ev": "2.639994489898147596187612209"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-15 21:30:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "0",
+            null
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-15 21:30:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "0",
+            null
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "evening_1_cheap_periods",
+      "start": "2026-11-16 12:00:00+00:00",
+      "end": "2026-11-17 12:00:00+00:00",
+      "hours": "24",
+      "scores": {
+        "legacy": {
+          "net": "-0.4085967293051337064682780220",
+          "imports": "3.443397552496700158996308079",
+          "revenue": "4.481640483968895449302689255",
+          "wear": "0.6296462021670615838381031540",
+          "opening_energy": "8.359936",
+          "closing_energy": "7.706795778867848433862194084",
+          "minimum_energy": "5.905687176312895554684451549",
+          "ev_consumption": "11.77551064398636113526666667",
+          "pre_static_export": "9.017240306424502672462742568",
+          "pre_static_charge": "10.68403597777777777777777778",
+          "static_discharge": "1.171440241594332559119215476",
+          "energy_at_static_start": [
+            [
+              "2026-11-16 23:30:00+00:00",
+              "5.907594762494064330365497078"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 137,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-0.4672218135965494421104200999",
+          "imports": "3.418397783179496778171098732",
+          "revenue": "4.501774240790720585470756062",
+          "wear": "0.6161546440146743651892372301",
+          "opening_energy": "8.359936",
+          "closing_energy": "7.105097620263801169590643276",
+          "minimum_energy": "4.167874129068538011660818713",
+          "ev_consumption": "11.77551064398636113526666667",
+          "pre_static_export": "7.091575167203861111208333333",
+          "pre_static_charge": "10.68403597777777777777777778",
+          "static_discharge": "2.696807220833333333333333333",
+          "energy_at_static_start": [
+            [
+              "2026-11-16 23:30:00+00:00",
+              "6.422732356380070371306196556"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 127,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2475821565355111894172229535"
+          }
+        },
+        "infinite_ev": {
+          "net": "-0.4672173952849028675423700989",
+          "imports": "3.418392383020817631476815399",
+          "revenue": "4.501764422320394864208422728",
+          "wear": "0.6161546440146743651892372301",
+          "opening_energy": "8.359936",
+          "closing_energy": "7.105097620263801169590643276",
+          "minimum_energy": "4.167874129068538011660818713",
+          "ev_consumption": "11.77551064398636113526666667",
+          "pre_static_export": "7.091575167203861111208333333",
+          "pre_static_charge": "10.68403597777777777777777778",
+          "static_discharge": "2.696807220833333333333333333",
+          "energy_at_static_start": [
+            [
+              "2026-11-16 23:30:00+00:00",
+              "6.422732356380070371306196556"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 127,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2456289951257326947487862427"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-5.862508429141573564214207792",
+        "infinite_ev": "-5.862066597976916107409207692"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-16 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-16 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 0
+    },
+    {
+      "label": "evening_2_cheap_periods",
+      "start": "2026-11-12 12:00:00+00:00",
+      "end": "2026-11-13 12:00:00+00:00",
+      "hours": "24",
+      "scores": {
+        "legacy": {
+          "net": "0.1794505008676631961730954669",
+          "imports": "4.461176116778413298236206245",
+          "revenue": "4.937447150217101193778111408",
+          "wear": "0.6557215343063510917150006299",
+          "opening_energy": "7.716864",
+          "closing_energy": "7.716863999367690058479532146",
+          "minimum_energy": "5.865402790636815813125958660",
+          "ev_consumption": "16.62865881535514923639338736",
+          "pre_static_export": "10.41006684596023638299739196",
+          "pre_static_charge": "12.95233895694444444444444444",
+          "static_discharge": "1.102308561069221208565205622",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.866482464569329366001613701"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 125,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "1.078576205112016812879588142",
+          "imports": "4.509290865672225802110405853",
+          "revenue": "3.920121945379828684178903318",
+          "wear": "0.4894072848196196949480856065",
+          "opening_energy": "7.716864",
+          "closing_energy": "17.05401997705866883719555280",
+          "minimum_energy": "4.121419531984587060899468315",
+          "ev_consumption": "16.62865881535514923639338736",
+          "pre_static_export": "9.794212521423736838697253819",
+          "pre_static_charge": "12.95233895694444444444444443",
+          "static_discharge": "0.09589701377197579468410262314",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 206,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2475821565577586302338474315"
+          }
+        },
+        "infinite_ev": {
+          "net": "1.078576205112016812879588110",
+          "imports": "4.509290865672225802110405822",
+          "revenue": "3.920121945379828684178903319",
+          "wear": "0.4894072848196196949480856067",
+          "opening_energy": "7.716864",
+          "closing_energy": "17.05401997705866883719555280",
+          "minimum_energy": "4.121419531984587060899468315",
+          "ev_consumption": "16.62865881535514923639338736",
+          "pre_static_export": "9.794212521423736838697253828",
+          "pre_static_charge": "12.95233895694444444444444444",
+          "static_discharge": "0.09589701377197579468410262314",
+          "energy_at_static_start": [
+            [
+              "2026-11-12 23:30:00+00:00",
+              "5.461198141145630880442590713"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 109,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2456289951094975430791909222"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "89.9125704244353616706492675",
+        "infinite_ev": "89.91257042443536167064926429"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-12 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-12 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 3
+    },
+    {
+      "label": "evening_3_cheap_periods",
+      "start": "2026-11-13 12:00:00+00:00",
+      "end": "2026-11-14 12:00:00+00:00",
+      "hours": "24",
+      "scores": {
+        "legacy": {
+          "net": "0.1532775285613360645497972273",
+          "imports": "4.483844653786725699142949182",
+          "revenue": "5.048484998346129910188908321",
+          "wear": "0.7179178731207402755957563663",
+          "opening_energy": "7.716864",
+          "closing_energy": "7.716863998538011695906432772",
+          "minimum_energy": "5.392989484119165404774155336",
+          "ev_consumption": "17.37197843264375019454675833",
+          "pre_static_export": "5.447406886217320506018089158",
+          "pre_static_charge": "7.472854669444444444444444444",
+          "static_discharge": "1.114161320105134643775819012",
+          "energy_at_static_start": [
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.856740995429638584136042456"
+            ]
+          ],
+          "first_command_power": null,
+          "decisions": 143,
+          "certificates": null
+        },
+        "assumed_ev_soc": {
+          "net": "-0.0750292462660695961533191416",
+          "imports": "4.480860258255893261841752399",
+          "revenue": "5.302676901059464190769395974",
+          "wear": "0.7467873965375013327743244334",
+          "opening_energy": "7.716864",
+          "closing_energy": "5.466112",
+          "minimum_energy": "3.21536",
+          "ev_consumption": "17.37197843264375019454675833",
+          "pre_static_export": "11.90363170735021832055455364",
+          "pre_static_charge": "7.472854669444444444444444445",
+          "static_discharge": "0.08060066821460976919615906491",
+          "energy_at_static_start": [
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.252269815998080626476946409"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 126,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2668594380075523701333333351"
+          }
+        },
+        "infinite_ev": {
+          "net": "-0.0211769333666643204561907287",
+          "imports": "4.496988946176324647591819181",
+          "revenue": "5.253288775757993856345943756",
+          "wear": "0.7351228962150048882979338463",
+          "opening_energy": "7.716864",
+          "closing_energy": "6.172862347795546671237848457",
+          "minimum_energy": "3.312832190300655072406189084",
+          "ev_consumption": "17.37197843264375019454675833",
+          "pre_static_export": "13.60108469145071263049433397",
+          "pre_static_charge": "7.472854669444444444444444444",
+          "static_discharge": "0.08061018136603197276652965640",
+          "energy_at_static_start": [
+            [
+              "2026-11-13 23:30:00+00:00",
+              "5.252458881687166953808224452"
+            ]
+          ],
+          "first_command_power": "-5",
+          "decisions": 127,
+          "certificates": {
+            "exact": 0,
+            "missing_bound": 0,
+            "worst_gap_gbp": "0.2668650402403648701333333353"
+          }
+        }
+      },
+      "difference_pence_per_day": {
+        "assumed_ev_soc": "-22.83067748274056607031163689",
+        "infinite_ev": "-17.4454461928000385005987956"
+      },
+      "first_difference": {
+        "assumed_ev_soc": {
+          "at": "2026-11-13 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        },
+        "infinite_ev": {
+          "at": "2026-11-13 12:00:00+00:00",
+          "legacy_power_target": [
+            null,
+            null
+          ],
+          "search_power_target": [
+            "-5",
+            "5.466112"
+          ]
+        }
+      },
+      "charger_meter_fallback_bins": 1
+    }
+  ],
+  "random_summary": {
+    "windows": 6,
+    "sampled_days_including_overlap": "9.416666666666666666666666667",
+    "gbp_per_day": {
+      "legacy": "0.01348276072355651647922068651",
+      "assumed_ev_soc": "-0.02545381509036039966466782414",
+      "infinite_ev": "-0.04276313480364003287185150545"
+    },
+    "mean_saving_gbp_per_window": {
+      "assumed_ev_soc": "0.06110879259684182672582502375",
+      "infinite_ev": "0.08827480825796125106487719023"
+    }
+  },
+  "random_by_band": {
+    "random_24h_band": {
+      "windows": 2,
+      "sampled_days_including_overlap": "3.166666666666666666666666667",
+      "gbp_per_day": {
+        "legacy": "-0.7138927301093973290113184263",
+        "assumed_ev_soc": "-0.7571306319776705759403805622",
+        "infinite_ev": "-0.7599376028220113558092897288"
+      },
+      "mean_saving_gbp_per_window": {
+        "assumed_ev_soc": "0.0684600112914326409710150485",
+        "infinite_ev": "0.0729043817949722090967878955"
+      }
+    },
+    "random_48h_band": {
+      "windows": 2,
+      "sampled_days_including_overlap": "5.333333333333333333333333333",
+      "gbp_per_day": {
+        "legacy": "0.7176016372000708348664953124",
+        "assumed_ev_soc": "0.7349994830177727359349452460",
+        "infinite_ev": "0.7080857785919389852936361685"
+      },
+      "mean_saving_gbp_per_window": {
+        "assumed_ev_soc": "-0.0463942555138717361825331565",
+        "infinite_ev": "0.0253756229550182655276243835"
+      }
+    },
+    "random_6h_band": {
+      "windows": 2,
+      "sampled_days_including_overlap": "0.9166666666666666666666666667",
+      "gbp_per_day": {
+        "legacy": "-1.570457188625958960624878382",
+        "assumed_ev_soc": "-1.922298545745154397837227137",
+        "infinite_ev": "-1.933826832314453386596265928"
+      },
+      "mean_saving_gbp_per_window": {
+        "assumed_ev_soc": "0.1612606220129645753889931792",
+        "infinite_ev": "0.1665444200238932785702192917"
+      }
+    }
+  }
+}

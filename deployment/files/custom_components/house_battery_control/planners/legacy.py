@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 
@@ -10,7 +10,7 @@ from .errors import PlanningRequestError
 from .simulator import Simulator, _limit_time
 from .types import (
     Energy, Interval, Observation, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval,
-    SimulatedInterval, SimulationState,
+    SimulatedInterval,
     SimulatorParams, TariffClassification,
 )
 
@@ -30,7 +30,12 @@ class CycleProgress:
     """Leg currently selected by the strategy."""
 
     ends_at: datetime
-    """Original deadline for this leg."""
+    """UTC deadline for this leg."""
+
+    def __post_init__(self) -> None:
+        if self.ends_at.utcoffset() is None:
+            raise ValueError("cycle deadline must be timezone-aware")
+        object.__setattr__(self, "ends_at", self.ends_at.astimezone(timezone.utc))
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,8 +284,7 @@ class LegacyPlanner:
         """Return effective controls, simulated transitions and live continuation state."""
         params = request.simulator_params
         simulator = Simulator(params)
-        state = SimulationState(params.horizon.start, request.state.battery_energy.value,
-                                request.ev_state.battery_energy if request.ev_state else None, None)
+        state = request.initial_simulation_state
         decision = first_decision(request, self._duration)
         live_state = decision.state
         controls: list[ScheduleInterval] = []

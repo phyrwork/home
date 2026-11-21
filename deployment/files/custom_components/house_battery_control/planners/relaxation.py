@@ -80,33 +80,15 @@ def _slabs(request: PlanningRequest[T], initial: SimulationState) -> list[_Slab]
     min_power = -Fraction(battery.maximum_discharge_power)
     hold = ScheduleInterval(params.horizon, Power(Decimal(0)))
     slabs = []
-    for row in Simulator(params).transitions(initial, hold):
+    simulator = Simulator(params)
+    for row in simulator.transitions(initial, hold):
         at, end = row.start.at, row.end.at
         forecast = next(f for f in params.forecast if f.interval.start <= at < f.interval.end)
         forecast_ticks = (forecast.interval.end - forecast.interval.start) // _TICK
         net_house = (Fraction(forecast.house_consumption) - Fraction(forecast.pv_generation)) * _TICKS_PER_HOUR / forecast_ticks
-        window = next((w for w in params.grid_charging_windows if w.interval.start <= at < w.interval.end), None)
-        expires = row.start.qualified_grid_charging_until
-        eligible = expires is not None and at < expires
-        if window is not None:
-            # Metered Decimal AC energy can round to zero while exact EV
-            # transfer remains positive. Use the same activity predicate as
-            # the simulator when deciding whether the guard grants permission.
-            ev_active = (
-                params.ev_parameters is not None and row.start.ev_battery_energy is not None
-                and Fraction(row.start.ev_battery_energy) + row.start.ev_energy_remainder
-                < Fraction(params.ev_parameters.battery_capacity)
-                and any(i.start <= at < i.end for i in params.ev_charging_intervals)
-            )
-            eligible |= window.confirmed or (ev_active and params.ev_charging_power > Decimal(".05"))
-
+        eligible, _ = simulator.grid_charging_permission(row.start)
         ticks = (end - at) // _TICK
-        ev_energy = _ZERO
-        if row.start.ev_battery_energy is not None:
-            assert params.ev_parameters is not None and row.end.ev_battery_energy is not None
-            ev_start = Fraction(row.start.ev_battery_energy) + row.start.ev_energy_remainder
-            ev_end = Fraction(row.end.ev_battery_energy) + row.end.ev_energy_remainder
-            ev_energy = (ev_end - ev_start) / Fraction(params.ev_parameters.charge_efficiency)
+        ev_energy = simulator.ev_consumption(row.start, end)
         # Completion can clip the last microsecond's transfer. Isolate that
         # tick so that a grid sign crossing costs the right import/export rate.
         ev_power = Fraction(params.ev_charging_power)
@@ -293,8 +275,7 @@ def relaxed_schedule(request: PlanningRequest[T], *, max_commands: int = 512) ->
         raise ValueError("max_commands must be a positive integer")
     params = request.simulator_params
     battery = params.battery_parameters
-    initial = SimulationState(params.horizon.start, request.state.battery_energy.value,
-                              request.ev_state.battery_energy if request.ev_state else None, None)
+    initial = request.initial_simulation_state
     slabs = _slabs(request, initial)
     stored = Fraction(initial.battery_energy)
     minimum = min(stored, Fraction(battery.minimum_energy))

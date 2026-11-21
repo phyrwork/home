@@ -1,6 +1,6 @@
 # Search planner design council
 
-Investigation baseline: `a735581`. The scope is a deterministic schedule for one supplied forecast. Minimise the sum of grid import × import price, minus grid export × export price, plus AC battery discharge / discharge efficiency × wear per stored kWh. Use the forecast applicable to each simulator transition. Every feasible terminal state has continuation cost zero. The inventory adjustment and terminal shortfall belong to the benchmark. We introduce no required SOC at 05:30. Any configured restriction on forced export, including a household reserve, must have an explicit feasibility predicate applied identically to the search, oracle and benchmark incumbents. The simulator's physical floor and target release govern ordinary drawdown. Clarify the strategy's required reserve calculation before production comparisons; the legacy strategy's derived deadlines are not implicit constraints of the optimizer.
+Investigation baseline: `a735581`. The scope is a deterministic schedule for one supplied forecast. Minimise the sum of grid import × import price, minus grid export × export price, plus AC battery discharge / discharge efficiency × wear per stored kWh. Use the forecast applicable to each simulator transition. Every feasible terminal state has continuation cost zero. The benchmark reports opening and closing inventory and terminal shortfall in kWh. We introduce no required SOC at 05:30. Any configured restriction on forced export, including a household reserve, must have an explicit feasibility predicate applied identically to the search, oracle and benchmark incumbents. The simulator's physical floor and target release govern ordinary drawdown. Clarify the strategy's required reserve calculation before production comparisons; the legacy strategy's derived deadlines are not implicit constraints of the optimizer.
 
 ## Chosen approach
 
@@ -57,28 +57,68 @@ The simulator now carries the exact remainder of EV stored energy across house-c
 
 `SearchPlanner(domain=ControlDomain(...)).plan(request)` searches every segmentation and command in the supplied menu. It retains the cheapest prefix for each identical full simulator state at a command boundary. This supports exhaustive verification on small instances. Even the binary decision of switching or continuing at every microsecond over 12 hours has over 43 billion potential switch instants.
 
-With unrestricted controls the planner first propagates an exact rational, piecewise-linear cost frontier over stored battery energy. Changes in price, site flows, EV activity and permission determine the time intervals. Backtracking that frontier supplies signed powers and switching times, including grid-neutral power and cycling inside a single price interval. The planner converts these to installable targets and compares complete simulator replays with unforced, hold and legacy schedules. Forced discharge requires a target at or above the minimum energy plus the reserve margin. Once released, unforced demand following may draw down to the physical minimum.
+With unrestricted controls the planner first propagates an exact rational, piecewise-linear cost frontier over stored battery energy. Changes in price, site flows, EV activity and permission determine the time intervals. Backtracking that frontier supplies signed powers and switching times, including grid-neutral power and cycling inside a single price interval. The planner converts these to installable targets and compares complete simulator replays with unforced and hold schedules. Forced discharge requires a target at or above the minimum energy plus the reserve margin. Once released, unforced demand following may draw down to the physical minimum.
 
-The reconstructed schedule has a 512-command budget. When the best replay exceeds the ideal model's cost by more than £0.0001, a second search explores up to 120 additional simulator edges by default. It explores alternative targets, powers and both forward and backward switching times. These budgets affect witness discovery. The separate lower-bound calculation accounts for Decimal rounding and event timing and falls back to a more permissive physical bound outside its documented parameter range.
+The reconstructed schedule has a 512-command budget. When the best replay exceeds the ideal model's cost by more than £0.0001, a second search explores up to 120 additional simulator edges by default. It explores alternative targets, powers and both forward and backward switching times. A final local search tests replacements for each of the first eight commands, in order. It preserves subsequent switching times, replays the complete resulting schedule, and accepts cheaper schedules. The options are hold, unforced, maximum charge or maximum discharge with a legal target. These budgets affect witness discovery. The separate lower-bound calculation accounts for Decimal rounding and event timing and falls back to a more permissive physical bound outside its documented parameter range.
 
-By default `plan(request)` requires a zero gap. Callers can supply an absolute tolerance in GBP, e.g. `SearchPlanner(max_cost_gap=Fraction(1, 100))` for a one-penny guarantee. If the guarantee cannot be met, the planner raises `PlanningRequestError`. The benchmarks explicitly use `allow_uncertified=True` so every feasible result can be evaluated. Terminal inventory has zero reward in the search. The backtest independently values its change at the net export rate and reports terminal shortfall.
+By default `plan(request)` requires a zero gap. Callers can supply an absolute tolerance in GBP, e.g. `SearchPlanner(max_cost_gap=Fraction(1, 100))` for a one-penny guarantee. If the guarantee cannot be met, the planner raises `PlanningRequestError`. The recorder comparison evaluates search candidates and records their certificate gaps separately from operating cost. Terminal inventory has zero reward in the search. The backtest ranks realised operating cost and reports opening energy, closing energy and terminal shortfall separately.
 
 ### Offline comparison
 
-Positive savings mean search was cheaper than legacy. Each recorder replay uses a rolling 12-hour forecast clipped at the scenario deadline. The November periods overlap. The opening gap bounds the initial forecast decision only. Shortfall is relative to the benchmark's terminal target.
+Both planners see a rolling 12-hour forecast through the scoring cutoff. Only actions realised through the cutoff contribute to operating cost. The synthetic evening scenarios continue with 12 hours of peak import at 30p/kWh, export at 15p/kWh, 0.8 kW house load and 0.25 kW PV. The hand-calculated two-hour example checks finite-horizon arithmetic and is excluded from the comparison. Positive savings mean search was cheaper. Closing energy shows how much inventory each run carries forward. The November periods overlap.
 
-| Scenario | Operating saving (£) | Inventory-adjusted saving (£) | Search shortfall (kWh) | Opening gap upper bound (£) |
+| Scenario | Legacy cost (£) | Search cost (£) | Search saving (£) | Closing kWh, legacy / search |
 | --- | ---: | ---: | ---: | ---: |
-| Hand-calculated arbitrage | 0.5100 | −0.1100 | 5.0000 | <0.000001 |
-| Evening dispatch | 2.3255 | −0.4905 | 23.0000 | <0.000001 |
-| EV finishes early | 2.3550 | −0.4013 | 23.0000 | <0.000001 |
-| Nov 2, 48 h | 1.7301 | −0.4019 | 26.8009 | 0.09148 |
-| Nov 10, 24 h | 2.8081 | 0.2879 | 26.4701 | 0.01124 |
-| Nov 16, 72 h | 2.1457 | −0.3953 | 26.6835 | 0.18526 |
-| Nov 17, 48 h | 2.1767 | −0.3643 | 26.6835 | 0.21945 |
-| Nov 18, 24 h | 2.1674 | −0.3737 | 26.6835 | 0.05219 |
-| Nov 19, 16 h, low starting SOC | 0.4412 | −0.1183 | 0.0000 | 0.24652 |
+| Evening dispatch | 1.9032 | 1.8074 | 0.0958 | 23.9876 / 24.0000 |
+| EV finishes early | 0.8257 | 0.6591 | 0.1666 | 23.9265 / 24.0000 |
+| 2026-11-02T05:30 | 2.7981 | 2.5400 | 0.2580 | 32.1220 / 28.9479 |
+| 2026-11-10T05:30 | 2.0878 | 1.4068 | 0.6811 | 32.0475 / 32.1536 |
+| 2026-11-16T05:30 | 0.7062 | 0.6478 | 0.0585 | 32.0885 / 32.1536 |
+| 2026-11-17T05:30 | 1.3415 | 1.2968 | 0.0447 | 32.0885 / 32.1536 |
+| 2026-11-18T05:30 | 0.1123 | 0.0784 | 0.0338 | 32.0885 / 32.1536 |
+| 2026-11-19T05:30 | 2.2748 | 2.4582 | -0.1834 | 11.6899 / 13.7417 |
 
 In the continuing evening dispatch, both planners exported 13.350 kWh before 23:30. Search entered static off-peak with 20.086 kWh and legacy with 18.835 kWh. When the EV finished early, search exported 21.546 kWh before 23:30 and entered with 1.000 kWh. Legacy exported 18.869 kWh and entered with 2.473 kWh. These scenarios isolate when search actually creates more evening discharge opportunity.
 
 The benchmark prints per-planner elapsed time across every replan, plus edge counts, explored graph states and peak traced Python memory for each opening search. Run it from the repository root with `PYTHONPATH=deployment/files:deployment deployment/.venv/bin/python -m pytest -qs deployment/tests/test_planner_backtests.py`.
+
+### Continuous recorder replays
+
+Starting 30 October at 05:30 UTC, each planner carries its own simulated house battery and control state through the entire run. Both can see past the scoring deadline. This removes the incentive to empty the battery solely because the benchmark ends. The search still assigns zero value to inventory at the end of each rolling forecast.
+
+**Diagnosis of the original seven-day loss.** Eleven half-hours inside the guaranteed static period carried hourly recorder means of 20.97–21.92p/kWh. Each copied hour straddled a 05:30 or 23:30 tariff change. The corresponding hourly recorder extrema were 6.6p and 36.294p. The replay now uses the known 6.6p inside the static window for hourly-source rows and retains the recorded estimates elsewhere. Exact dynamic half-hour prices outside that window remain uncertain.
+
+| Seven days, 12-hour lookahead | Legacy cost (£) | Search cost (£) |
+| --- | ---: | ---: |
+| Original forecasts and scoring | 5.1185 | 5.3854 |
+| Original decisions, corrected electricity bill | 5.0258 | 5.2776 |
+| Both planners replan with corrected prices, original search | 4.7038 | 4.5569 |
+
+Billing alone accounted for 1.51p of the change in relative cost. Replanning accounted for another 39.87p. On the corrected tariff the original search won the 12-hour case but lost the 18-hour case by 24.01p. The latter was also a real search-quality issue. At the 18-hour opening, changing the first half-hour from unforced to 5 kW discharge with a 5.466112 kWh floor improved the same forecast schedule's net cost from −£0.423873 to −£0.429618. All subsequent commands were identical. The new local search tests such changes directly.
+
+| Replay with corrected static rates | Legacy operating cost (£) | Previous search (£) | Revised search (£) | Revised saving (£) |
+| --- | ---: | ---: | ---: | ---: |
+| 7 days, 12 h | 4.7038 | 4.5569 | 4.6890 | 0.0148 |
+| 7 days, 18 h | 4.7309 | 4.9710 | 4.6481 | 0.0827 |
+| 13 days, 12 h | 13.7681 | 12.7711 | 12.7569 | 1.0112 |
+
+Changing the first actions can worsen realised rolling cost even when the revised candidate costs less on its own forecast. In the 12-hour week the revised search spent 13.21p more than the previous search and finished with 1.33 kWh more. Closing energy is reported separately from the score. The two seven-day runs use the first week of the thirteen-day period.
+
+The benchmark independently evaluates both implementations on the same physical observations and forecast. Legacy owns its cycle continuation. Search constructs its own candidates from the current request. The audit reports when a feasible legacy schedule is cheaper and checks any certified search lower bound against that independently replayed schedule. Historical figures in this document predate removal of the legacy candidate.
+
+### EV forecast sensitivity
+
+The simulator takes an `EVChargeLimit`. `BATTERY_CAPACITY` consumes the available opportunities until the supplied EV stored energy reaches its configured capacity. `UNLIMITED` draws through every supplied opportunity, including when SOC is unknown or full. Equipment capacity and the connection status are independent of this limit. The simulator supplies the expected charging intervals used to construct tariff forecasts.
+
+The paired tests use the first seven days of the 30 October recorder fixture for PV and the same site demand profile. EV visits, tariffs and dispatch opportunities are synthetic. Each evening announces 17:00–20:00 and 21:00–23:30 dispatch. A half-hour with actual EV draw receives the 6.6p import rate through settlement end. Unqualified dynamic slots cost 36.294p. The 23:30–05:30 static period always costs 6.6p. Only the announced evening dispatches operate the EV charger. Both planners see current qualification and charger-stop events. They receive rolling 12-hour forecasts across the benchmark deadline.
+
+A 63 kWh EV uses a 7.4 kW charger at an assumed 95% efficiency. Each visit starts at its specified arrival SOC and disconnects at 05:30. This represents daytime driving between visits. The simulated home battery carries across the week. Only physical EV demand and realised tariffs contribute to scoring. Both planners control the home battery, with EV charging following the dispatch. No live NissanConnect input is required to reproduce these cases.
+
+Run `PYTHONPATH=deployment/files:deployment deployment/.venv/bin/python -m pytest -qs deployment/tests/test_ev_forecast_backtests.py` for the weekly operating cost, closing energy, terminal shortfall, qualified half-hours and metered EV energy of all sixteen runs.
+
+| Arrival | Qualified half-hours per night | Legacy operating cost (£) | Search, unlimited EV (£) | Search, observed SOC (£) |
+| --- | ---: | ---: | ---: | ---: |
+| 17:00, 75% | 5 | 1.1616 | 1.1115 | 1.1005 |
+| 17:00, 50% | 9 | 7.9815 | 7.8275 | 7.8275 |
+| 17:00, 95% | 1 | -2.9008 | -3.1065 | -3.1210 |
+| 21:00, 75% | 5 | 2.3644 | 2.2130 | 2.2130 |

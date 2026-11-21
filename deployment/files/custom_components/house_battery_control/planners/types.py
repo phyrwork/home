@@ -184,6 +184,16 @@ class BatteryParameters:
                 raise ValueError(f"{name} must be in (0, 1]")
 
 
+class EVChargeLimit(Enum):
+    """Limit on predicted charger demand during the connected EV's opportunities."""
+
+    BATTERY_CAPACITY = "battery_capacity"
+    """Stop charger demand when the EV reaches its physical battery capacity."""
+
+    UNLIMITED = "unlimited"
+    """Draw at charger power throughout each opportunity, irrespective of stored energy."""
+
+
 @dataclass(frozen=True, slots=True)
 class EVParameters:
     """Characteristics of the connected EV battery.
@@ -229,26 +239,6 @@ class EVState:
             raise TypeError("battery_energy must be a Decimal")
         if not self.battery_energy.is_finite() or self.battery_energy < 0:
             raise ValueError("battery_energy must be finite and non-negative")
-
-
-@dataclass(frozen=True, slots=True)
-class EV:
-    """Parameters and state belonging to one connected vehicle.
-
-    Raises:
-        ValueError: Stored energy exceeds the vehicle's battery capacity.
-    """
-
-    parameters: EVParameters
-    """Battery characteristics of the connected vehicle."""
-
-    state: EVState
-    """Initial battery state of that vehicle."""
-
-    def __post_init__(self) -> None:
-        """Check stored energy against the matching vehicle's capacity."""
-        if self.state.battery_energy > self.parameters.battery_capacity:
-            raise ValueError("EV battery energy must not exceed battery_capacity")
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,7 +372,7 @@ class SimulationState:
     """Stored energy in the house battery."""
 
     ev_battery_energy: Energy | None
-    """Stored EV energy, or None when no EV is connected."""
+    """Stored EV energy, or None when disconnected or when stored energy is unknown."""
 
     qualified_grid_charging_until: datetime | None
     """Exclusive expiry of dynamic permission established in this branch.
@@ -422,7 +412,7 @@ class SimulatedInterval:
     """State transition and AC-side energy flows over a simulated interval.
 
     Flow totals are finite, non-negative Decimals in kWh. Import/export and
-    charge/discharge are separate totals, not net values. EV connection status
+    charge/discharge are separate totals, not net values. EV energy visibility
     must remain unchanged within an interval.
 
     Raises:
@@ -468,7 +458,7 @@ class SimulatedInterval:
         if self.end.at <= self.start.at:
             raise ValueError("end state must be after start state")
         if (self.start.ev_battery_energy is None) != (self.end.ev_battery_energy is None):
-            raise ValueError("EV must be present at both boundaries or neither")
+            raise ValueError("EV energy must be known at both boundaries or neither")
         for field in fields(self):
             if field.name in {"start", "end"}:
                 continue
@@ -477,8 +467,6 @@ class SimulatedInterval:
                 raise TypeError(f"{field.name} must be a Decimal")
             if not value.is_finite() or value < 0:
                 raise ValueError(f"{field.name} must be finite and non-negative")
-        if self.start.ev_battery_energy is None and self.ev_consumption != 0:
-            raise ValueError("EV consumption must be zero when no EV is connected")
 
 
 @dataclass(frozen=True, slots=True)
@@ -529,7 +517,8 @@ class PlanningResult(Generic[PlanningStateT]):
     """A planned schedule and its simulated outcome.
 
     Schedule and simulation cover the same horizon but may have different
-    interval boundaries. Both sequences must be nonempty and contiguous.
+    interval boundaries. Each simulation step starts from the full state left
+    by the preceding step. Both sequences must be nonempty and contiguous.
 
     Raises:
         TypeError: Schedule or simulation is not a tuple.
@@ -556,6 +545,8 @@ class PlanningResult(Generic[PlanningStateT]):
         object.__setattr__(self, "generated_at", self.generated_at.astimezone(timezone.utc))
         _validate_interval_sequence(items=self.schedule, name="schedule")
         _validate_interval_sequence(items=self.simulation, name="simulation")
+        if any(previous.end != current.start for previous, current in zip(self.simulation, self.simulation[1:])):
+            raise ValueError("simulation must continue from the preceding end state")
         if (
             self.schedule[0].interval.start != self.simulation[0].interval.start
             or self.schedule[-1].interval.end != self.simulation[-1].interval.end
@@ -597,11 +588,16 @@ class SimulatorParams:
     """Ordered, non-overlapping expected EV charging periods.
 
     Gaps and an empty tuple are valid. Periods may extend beyond the horizon.
-    Charging occurs only while an EV is present and below battery capacity.
+    Charging requires a connected EV and follows ev_charge_limit.
     """
+
+    ev_charge_limit: EVChargeLimit = EVChargeLimit.BATTERY_CAPACITY
+    """Limit applied to charger demand within the supplied opportunities."""
 
     def __post_init__(self) -> None:
         """Validate coverage and consistency with the equipment limits."""
+        if not isinstance(self.ev_charge_limit, EVChargeLimit):
+            raise TypeError("ev_charge_limit must be an EVChargeLimit")
         if not isinstance(self.ev_charging_power, Decimal):
             raise TypeError("ev_charging_power must be a Decimal")
         if not self.ev_charging_power.is_finite() or self.ev_charging_power <= 0:
@@ -643,10 +639,23 @@ class PlanningRequest(Generic[PlanningStateT]):
     previous_result: PlanningResult[PlanningStateT] | None = None
     """Last successful plan, including its schedule and strategy state."""
 
+    @property
+    def initial_simulation_state(self) -> SimulationState:
+        """Return the physical state at the start of this forecast horizon."""
+        return SimulationState(
+            at=self.simulator_params.horizon.start,
+            battery_energy=self.state.battery_energy.value,
+            ev_battery_energy=self.ev_state.battery_energy if self.ev_state is not None else None,
+            qualified_grid_charging_until=None,
+        )
+
     def __post_init__(self) -> None:
         """Check the observed states against the corresponding equipment."""
         params = self.simulator_params
-        if (params.ev_parameters is None) != (self.ev_state is None):
+        if (params.ev_parameters is None and self.ev_state is not None) or (
+            params.ev_parameters is not None and params.ev_charge_limit is EVChargeLimit.BATTERY_CAPACITY
+            and self.ev_state is None
+        ):
             raise ValueError("EV state and EV parameters must be supplied together")
         if self.ev_state is not None and params.ev_parameters is not None:
             if self.ev_state.battery_energy > params.ev_parameters.battery_capacity:

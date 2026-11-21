@@ -77,7 +77,11 @@ def _boundaries(request: PlanningRequest[T], seed: Schedule, size: int) -> list[
         for duration in durations:
             if 0 < duration < ticks:
                 cut = right - int(duration.to_integral_value()) * _TICK
-                if left < cut < right:
+                # A computed cut within one clock tick of an existing knot
+                # represents the same boundary to rounding precision. Keeping
+                # it can repeatedly schedule a one-tick command on replanning.
+                # External events and seed controls retain their exact times.
+                if left + _TICK < cut < right - _TICK:
                     stops.add(cut)
     interior = base | _thin(stops - base, size - len(base))
     return sorted({start, end, *interior})
@@ -109,8 +113,7 @@ def refine(request: PlanningRequest[T], seed_schedule: Schedule, edge_budget: in
     if floor is not None and Fraction(floor) < reserve:
         floor = battery.discharge_targets.at_least(Energy(floor + battery.discharge_targets.step))
     ceiling = battery.charge_targets.at_most(battery.battery_capacity)
-    initial = SimulationState(params.horizon.start, request.state.battery_energy.value,
-                              request.ev_state.battery_energy if request.ev_state else None, None)
+    initial = request.initial_simulation_state
     root = _Label(initial, Fraction(0), ())
     reached = {initial}
     edges = 0
@@ -160,11 +163,7 @@ def refine(request: PlanningRequest[T], seed_schedule: Schedule, edge_budget: in
                 targets.append((Power(-battery.maximum_discharge_power), floor))
             if ceiling is not None and ceiling > stored:
                 targets.append((battery.maximum_charge_power, ceiling))
-            net = deficit
-            if (params.ev_parameters is not None and label.state.ev_battery_energy is not None
-                    and label.state.ev_battery_energy < params.ev_parameters.battery_capacity
-                    and any(iv.start <= start < iv.end for iv in params.ev_charging_intervals)):
-                net += params.ev_charging_power
+            net = deficit + sim.ev_charging_power(label.state)
             if floor is not None and floor < stored and 0 < net < battery.maximum_discharge_power:
                 targets.append((Power(-net), floor))
             if ceiling is not None and ceiling > stored and 0 < -net < battery.maximum_charge_power:

@@ -119,8 +119,7 @@ class ReferencePlanner:
         # After this instant every possible flow costs at least zero, including wear.
         last_negative = max((row.interval.end for row in params.forecast
                              if row.import_price < 0 or row.export_price > 0), default=times[0])
-        initial = SimulationState(times[0], request.state.battery_energy.value,
-                                  request.ev_state.battery_energy if request.ev_state else None, None)
+        initial = request.initial_simulation_state
         layers: list[dict[SimulationState, _Label]] = [{} for _ in times]
         layers[0][initial] = _Label(Fraction(0), None, None)
         incumbent: Fraction | None = None

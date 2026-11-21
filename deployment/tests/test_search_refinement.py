@@ -1,6 +1,7 @@
 """Replay bounded witness refinement independently of its scoring and labels."""
 
 from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -10,9 +11,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files/custom_components/house_battery_control"))
 try:
-    from planners import (GridChargingWindow, PlanningRequest, Price, Schedule, ScheduleInterval,
+    from planners import (GridChargingWindow, Interval, PlanningRequest, Price, Schedule, ScheduleInterval,
                           SimulationState, Simulator)
-    from planners.refinement import refine
+    from planners.refinement import _boundaries, refine
 finally:
     sys.path.pop(0)
 
@@ -84,3 +85,17 @@ def test_under_target_barrier_interior_switch_can_improve_flat_price_cell() -> N
     chosen, _, edges = refine(req, seed, 256)
     assert 1 < len(chosen) and edges <= 256
     assert operating_cost(req, chosen) < operating_cost(req, seed)
+
+def test_rounded_switch_time_does_not_create_a_recurring_one_tick_prefix() -> None:
+    req = request()
+    horizon = req.simulator_params.horizon
+    tick = timedelta(microseconds=1)
+    # At 3.2 kW stored, filling the battery takes one tick less than the horizon.
+    stored = energy("6.8") + Decimal("3.2") / 3_600_000_000
+    req = replace(req, state=replace(req.state, battery_energy=replace(req.state.battery_energy, value=stored)))
+    hold = ScheduleInterval(horizon, None)
+    assert horizon.start + tick not in _boundaries(req, (hold,), 8)
+    # Genuine scheduled boundaries still survive, even at that same instant.
+    split = (replace(hold, interval=Interval(horizon.start, horizon.start + tick)),
+             replace(hold, interval=Interval(horizon.start + tick, horizon.end)))
+    assert horizon.start + tick in _boundaries(req, split, 8)

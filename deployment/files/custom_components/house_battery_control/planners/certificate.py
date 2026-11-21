@@ -6,7 +6,7 @@ from fractions import Fraction
 from typing import TypeVar
 
 from .relaxation import _slabs, _trace
-from .types import PlanningRequest, SimulationState
+from .types import PlanningRequest
 
 T = TypeVar("T")
 _TICK = timedelta(microseconds=1)
@@ -105,8 +105,7 @@ def certified_relaxation_bound(request: PlanningRequest[T]) -> Fraction | None:
                 return None
             forecast_error += abs(rate - reported) * hours_used * price
 
-    initial = SimulationState(params.horizon.start, request.state.battery_energy.value,
-                              request.ev_state.battery_energy if request.ev_state else None, None)
+    initial = request.initial_simulation_state
     initial_energy = Fraction(initial.battery_energy)
     padding = 64 * horizon_ticks * d
     floor = min(initial_energy, Fraction(battery.minimum_energy)) - padding

@@ -6,7 +6,7 @@ from .planner import Planner
 from .search import ControlDomain, SearchPlanner, SearchReport
 from .simulator import Simulator
 from .types import (
-    EV,
+    EVChargeLimit,
     EVParameters,
     EVState,
     Efficiency,
@@ -38,11 +38,11 @@ __all__ = [
     "PlanningRequestError",
     "Planner",
     "LegacyPlanner",
+    "EVChargeLimit",
     "SearchPlanner",
     "SearchReport",
     "ControlDomain",
     "Simulator",
-    "EV",
     "EVParameters",
     "EVState",
     "Efficiency",

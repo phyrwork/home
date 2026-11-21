@@ -8,7 +8,10 @@ from decimal import ROUND_CEILING, Decimal
 from fractions import Fraction
 from math import ceil
 
-from .types import Energy, ForecastInterval, SimulatorParams, ScheduleInterval, SimulatedInterval, SimulationState
+from .types import (
+    Energy, EVChargeLimit, EVState, ForecastInterval, Interval, Power, ScheduleInterval,
+    SimulatedInterval, SimulationState, SimulatorParams,
+)
 
 _ZERO = Decimal(0)
 _MICROSECOND = timedelta(microseconds=1)
@@ -42,6 +45,98 @@ class Simulator:
         """Bind the conditions shared by every step and simulation branch."""
         self._params = params
 
+    def _available_ev_charge(self, stored: Fraction | None) -> Fraction | None:
+        """Return available AC kWh, or None when charger demand is unlimited."""
+        ev = self._params.ev_parameters
+        if ev is None:
+            if stored is not None:
+                raise ValueError("EV presence differs from simulation context")
+            return Fraction(0)
+        if stored is not None and not 0 <= stored <= ev.battery_capacity:
+            raise ValueError("EV battery energy outside capacity bounds")
+        if self._params.ev_charge_limit is EVChargeLimit.UNLIMITED:
+            return None
+        if stored is None:
+            raise ValueError("capacity-limited charging requires EV stored energy")
+        return (Fraction(ev.battery_capacity) - stored) / Fraction(ev.charge_efficiency)
+
+    def _ev_charge_end(self, start: datetime, end: datetime, available: Fraction | None) -> datetime:
+        """Return the last boundary of draw before the opportunity ends or capacity is reached."""
+        if available is not None:
+            ticks = ceil(available * 3_600_000_000 / Fraction(self._params.ev_charging_power))
+            if ticks < (end - start) // _MICROSECOND:
+                return start + ticks * _MICROSECOND
+        return end
+
+    def expected_ev_charging(self, state: EVState | None) -> tuple[Interval, ...]:
+        """Project charger draw within the horizon from the initial EV stored energy."""
+        available = self._available_ev_charge(Fraction(state.battery_energy) if state else None)
+        horizon = self._params.horizon
+        periods = []
+        for opportunity in self._params.ev_charging_intervals:
+            if available == 0:
+                break
+            start = max(horizon.start, opportunity.start)
+            end = min(horizon.end, opportunity.end)
+            if start >= end:
+                continue
+            end = self._ev_charge_end(start, end, available)
+            periods.append(Interval(start, end))
+            if available is not None:
+                available -= self._ev_transfer(start, end, self._params.ev_charging_power, available)
+        return tuple(periods)
+
+    @staticmethod
+    def _ev_transfer(start: datetime, end: datetime, power: Power, available: Fraction | None) -> Fraction:
+        """Return AC kWh drawn at the given power, capped by remaining AC demand."""
+        energy = Fraction(power) * ((end - start) // _MICROSECOND) / 3_600_000_000
+        return energy if available is None else min(energy, available)
+
+    @staticmethod
+    def _stored_ev_energy(state: SimulationState) -> Fraction | None:
+        """Read stored EV energy including the precision retained across boundaries."""
+        if state.ev_battery_energy is None:
+            return None
+        return Fraction(state.ev_battery_energy) + state.ev_energy_remainder
+
+    def ev_charging_power(self, state: SimulationState) -> Power:
+        """Return active charger power at the state's timestamp."""
+        available = self._available_ev_charge(self._stored_ev_energy(state))
+        return self._ev_power_at(state.at, available)
+
+    def _ev_power_at(self, at: datetime, available: Fraction | None) -> Power:
+        if available != 0 and any(i.start <= at < i.end for i in self._params.ev_charging_intervals):
+            return self._params.ev_charging_power
+        return Power(_ZERO)
+
+    def ev_consumption(self, state: SimulationState, end: datetime) -> Fraction:
+        """Return exact AC demand from state.at to end across all charging opportunities."""
+        horizon = self._params.horizon
+        if not horizon.start <= state.at <= end <= horizon.end:
+            raise ValueError("EV consumption interval must lie within the simulation horizon")
+        available = self._available_ev_charge(self._stored_ev_energy(state))
+        demand = Fraction(0)
+        for opportunity in self._params.ev_charging_intervals:
+            start = max(state.at, opportunity.start)
+            stop = min(end, opportunity.end)
+            if start < stop:
+                demand += self._ev_transfer(start, stop, self._params.ev_charging_power, None)
+        return demand if available is None else min(demand, available)
+
+    def grid_charging_permission(self, state: SimulationState) -> tuple[bool, datetime | None]:
+        """Return present authorisation and the expiry of any qualified dynamic slot."""
+        return self._permission(state, self.ev_charging_power(state))
+
+    def _permission(self, state: SimulationState, ev_power: Power) -> tuple[bool, datetime | None]:
+        at = state.at
+        window = next((w for w in self._params.grid_charging_windows if w.interval.start <= at < w.interval.end), None)
+        expiry = state.qualified_grid_charging_until
+        if expiry is not None and expiry <= at:
+            expiry = None
+        if window is not None and not window.confirmed and ev_power > _EV_QUALIFICATION_POWER:
+            expiry = at.replace(minute=30 * (at.minute // 30), second=0, microsecond=0) + timedelta(minutes=30)
+        return expiry is not None or (window is not None and window.confirmed), expiry
+
     def step(self, state: SimulationState, control: ScheduleInterval) -> tuple[SimulatedInterval, ...]:
         """Apply one control, splitting at forecast, permission and energy boundaries.
 
@@ -61,18 +156,12 @@ class Simulator:
         """Yield successive constant-rate transitions while the control remains installed."""
         params = self._params
         horizon = params.horizon
-        ev = params.ev_parameters
         interval = control.interval
         if state.at != interval.start or not horizon.start <= state.at < interval.end <= horizon.end:
             raise ValueError("control must start at state.at and lie within the simulation horizon")
         if state.battery_energy > params.battery_parameters.battery_capacity:
             raise ValueError("house battery energy exceeds capacity")
-        if (ev is None) != (state.ev_battery_energy is None):
-            raise ValueError("EV presence differs from simulation context")
-        if ev is not None and state.ev_battery_energy is not None:
-            exact_energy = Fraction(state.ev_battery_energy) + state.ev_energy_remainder
-            if not 0 <= exact_energy <= ev.battery_capacity:
-                raise ValueError("EV battery energy outside capacity bounds")
+        self._available_ev_charge(self._stored_ev_energy(state))
 
         battery = params.battery_parameters
         target = control.target_energy
@@ -119,28 +208,15 @@ class Simulator:
         pv_power = forecast.pv_generation / duration
         house_power = forecast.house_consumption / duration
         ev_energy = state.ev_battery_energy
-        ev_power = _ZERO
         remainder = state.ev_energy_remainder
-        rate = Fraction(0)
-        remaining = Fraction(0)
-        if ev is not None and ev_energy is not None:
-            remaining = Fraction(ev.battery_capacity) - Fraction(ev_energy) - remainder
-            if remaining and any(i.start <= at < i.end for i in params.ev_charging_intervals):
-                ev_power = params.ev_charging_power
-                rate = Fraction(ev_power) * Fraction(ev.charge_efficiency) / 3_600_000_000
-                ticks = ceil(remaining / rate)
-                if ticks < (end - at) // _MICROSECOND:
-                    end = at + ticks * _MICROSECOND
-
-        window = next((w for w in params.grid_charging_windows if w.interval.start <= at < w.interval.end), None)
-        expiry = state.qualified_grid_charging_until
-        if expiry is not None and expiry <= at:
-            expiry = None
-        if window is not None and not window.confirmed and ev_power > _EV_QUALIFICATION_POWER:
-            expiry = at.replace(minute=30 * (at.minute // 30), second=0, microsecond=0) + timedelta(minutes=30)
+        stored = self._stored_ev_energy(state)
+        available = self._available_ev_charge(stored)
+        ev_power = self._ev_power_at(at, available)
+        if ev_power:
+            end = self._ev_charge_end(at, end, available)
+        authorized, expiry = self._permission(state, ev_power)
         if expiry is not None:
             end = min(end, expiry)
-        authorized = expiry is not None or (window is not None and window.confirmed)
 
         requested = control.forced_battery_power
         if requested is None or (requested > 0 and not authorized):
@@ -168,12 +244,10 @@ class Simulator:
         hours = _hours(at, end)
         pv = pv_power * hours
         house = house_power * hours
-        ev_load = ev_power * hours
-        if rate and ev is not None:
-            added = min(remaining, rate * ((end - at) // _MICROSECOND))
-            ac = added / Fraction(ev.charge_efficiency)
-            ev_load = Decimal(ac.numerator) / Decimal(ac.denominator)
-            exact_energy = Fraction(ev.battery_capacity) - remaining + added
+        ac = self._ev_transfer(at, end, ev_power, available)
+        ev_load = Decimal(ac.numerator) / Decimal(ac.denominator)
+        if ac and stored is not None and ev is not None:
+            exact_energy = min(Fraction(ev.battery_capacity), stored + ac * Fraction(ev.charge_efficiency))
             ev_energy = Energy(Decimal(exact_energy.numerator) / Decimal(exact_energy.denominator))
             remainder = exact_energy - Fraction(ev_energy)
         ac_to_full = headroom / battery.charge_efficiency

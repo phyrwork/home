@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -15,7 +16,9 @@ from custom_components.house_battery_control.planners import (
     GridChargingWindow, Interval, Observation, PlanningRequest, PlanningResult, Power, Price,
     SimulationState, Simulator, SimulatorParams, State, TariffClassification,
 )
-from custom_components.house_battery_control.planners.legacy import CycleMemory, CyclePhase, first_decision
+from custom_components.house_battery_control.planners.legacy import (
+    CycleMemory, CyclePhase, CycleProgress, cycle_candidates, first_decision,
+)
 from custom_components.house_battery_control.tests.behavioral_replay import _config, load_scenario, replay_scenario
 
 
@@ -94,3 +97,17 @@ async def test_cycle_first_decisions(hass: HomeAssistant) -> None:
             Decimal(".07"), Decimal(".15"), Decimal("51.2"), Decimal("5"),
             timedelta(minutes=fixture["cycle_duration_minutes"]), previous,
         )
+
+
+def test_cycle_deadline_during_repeated_clock_hour() -> None:
+    """A ten-minute phase can cross from the first 01:50 to the second 01:00."""
+    london = ZoneInfo("Europe/London")
+    deadline = datetime(2026, 10, 25, 1, 50, tzinfo=london, fold=0)
+    progress = CycleProgress(CyclePhase.DISCHARGING, deadline)
+    duration = timedelta(minutes=10)
+    before = datetime(2026, 10, 25, 1, 55, tzinfo=london, fold=0)
+    after = datetime(2026, 10, 25, 1, 10, tzinfo=london, fold=1)
+    recharge, = cycle_candidates(progress, before, duration, True)
+    assert recharge.phase is CyclePhase.RECHARGING
+    assert recharge.ends_at.isoformat() == "2026-10-25T01:00:00+00:00"
+    assert list(cycle_candidates(progress, after, duration, True)) == []

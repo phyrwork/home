@@ -3,25 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import timedelta
 from decimal import Decimal
 from fractions import Fraction
-from typing import TypeVar
 
 from .bounds import operating_lower_bound
 from .certificate import certified_relaxation_bound
 from .errors import PlanningRequestError
-from .legacy import LegacyPlanner
 from .operating_cost import OperatingCost
 from .refinement import refine
 from .reference import ControlDomain, ReferencePlanner
 from .relaxation import relaxed_schedule
 from .simulator import Simulator
 from .types import (
-    PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval, SimulationState,
+    Energy, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval,
 )
-
-T = TypeVar("T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,28 +59,26 @@ class SearchPlanner:
         self,
         *,
         domain: ControlDomain | None = None,
-        cycle_phase_duration: timedelta = timedelta(minutes=10),
         allow_uncertified: bool = False,
         max_cost_gap: Fraction = Fraction(0),
         refinement_edges: int = 120,
+        local_search_intervals: int = 8,
     ) -> None:
         """Configure the search and its acceptance criterion.
 
         Args:
             domain: Finite command menu to search exhaustively, if supplied.
-            cycle_phase_duration: Cycle phase used for the legacy candidate.
             allow_uncertified: Accept a replayed plan with any remaining gap.
             max_cost_gap: Largest certified operating-cost gap acceptable in GBP.
-            refinement_edges: Simulator evaluations available for refinement.
+            refinement_edges: Simulator evaluations available for graph refinement.
+            local_search_intervals: Leading command intervals to revisit using complete replays.
         """
-        if cycle_phase_duration <= timedelta(0):
-            raise ValueError("cycle phase duration must be positive")
-        if max_cost_gap < 0 or refinement_edges < 0:
+        if max_cost_gap < 0 or refinement_edges < 0 or local_search_intervals < 0:
             raise ValueError("cost gap and refinement budget must be nonnegative")
         self._max_cost_gap = max_cost_gap
         self._refinement_edges = refinement_edges
+        self._local_search_intervals = local_search_intervals
         self._reference = ReferencePlanner(domain) if domain is not None else None
-        self._legacy = LegacyPlanner(cycle_phase_duration)
         self._allow_uncertified = allow_uncertified
 
     def plan(self, request: PlanningRequest[None]) -> PlanningResult[None]:
@@ -95,7 +88,7 @@ class SearchPlanner:
             raise PlanningRequestError("unrestricted minimum unproved; search() exposes the incumbent and certificate")
         return report.result
 
-    def search(self, request: PlanningRequest[T]) -> SearchReport:
+    def search(self, request: PlanningRequest[None]) -> SearchReport:
         """Return the cheapest verified witness found, with its certificate scope."""
         if self._reference is not None:
             outcome = self._reference.search(request)
@@ -105,25 +98,17 @@ class SearchPlanner:
         params = request.simulator_params
         horizon = params.horizon
         simulator = Simulator(params)
-        initial = SimulationState(horizon.start, request.state.battery_energy.value,
-                                  request.ev_state.battery_energy if request.ev_state else None, None)
+        initial = request.initial_simulation_state
         battery = params.battery_parameters
         reserve = Fraction(battery.minimum_energy) + Fraction(request.battery_policy.reserve_margin)
         score = OperatingCost(request)
         ideal, candidate = relaxed_schedule(request)
         candidates = [candidate, (ScheduleInterval(horizon, None),),
                       (ScheduleInterval(horizon, Power(Decimal(0))),)]
-        try:
-            legacy = self._legacy.plan(replace(request, previous_result=None))
-        except PlanningRequestError:
-            # The legacy reserve calculation can reject feasible requests.
-            pass
-        else:
-            candidates.append(legacy.schedule)
-
         best: PlanningResult[None] | None = None
         lowest: Fraction | None = None
         count = edges = 0
+
         def consider(schedule: Schedule) -> None:
             nonlocal best, lowest, count, edges
             if any(leg.target_energy is not None and leg.forced_battery_power is not None
@@ -148,15 +133,36 @@ class SearchPlanner:
             consider(schedule)
         assert lowest is not None and best is not None
         reached_states = 0
-        # Spend extra simulator evaluations where target and timing constraints
-        # materially separate the current witness from the ideal solution.
-        if lowest - ideal > Fraction(1, 10_000) and self._refinement_edges:
+        bounds = (operating_lower_bound(request), certified_relaxation_bound(request))
+        bound = max((value for value in bounds if value is not None), default=None)
+
+        def meets_cost_gap(cost: Fraction) -> bool:
+            return bound is not None and cost - bound <= self._max_cost_gap
+
+        if self._refinement_edges and not meets_cost_gap(lowest):
             alternative, reached_states, explored = refine(request, best.schedule, self._refinement_edges)
             edges += explored
             if alternative != best.schedule:
                 consider(alternative)
-        bounds = (operating_lower_bound(request), certified_relaxation_bound(request))
-        bound = max((value for value in bounds if value is not None), default=None)
+        if self._local_search_intervals and not meets_cost_gap(lowest):
+            ceiling = battery.charge_targets.at_most(battery.battery_capacity)
+            floor = battery.discharge_targets.at_least(Energy(battery.minimum_energy + request.battery_policy.reserve_margin))
+            settings: list[tuple[Power | None, Energy | None]] = [(None, None), (Power(Decimal(0)), None)]
+            if ceiling is not None:
+                settings.append((battery.maximum_charge_power, ceiling))
+            if floor is not None and Fraction(floor) >= reserve:
+                settings.append((Power(battery.maximum_discharge_power.copy_negate()), floor))
+            for index in range(min(self._local_search_intervals, len(best.schedule))):
+                base = best.schedule
+                leg = base[index]
+                for power, target in settings:
+                    if (power, target) != (leg.forced_battery_power, leg.target_energy):
+                        changed = replace(leg, forced_battery_power=power, target_energy=target)
+                        consider((*base[:index], changed, *base[index + 1:]))
+                        if meets_cost_gap(lowest):
+                            break
+                if meets_cost_gap(lowest):
+                    break
         if bound is not None and bound > lowest:
             raise ArithmeticError("operating-cost bound exceeds replayed incumbent")
         return SearchReport(best, lowest, bound, "unrestricted commands", ideal, count, edges, reached_states)

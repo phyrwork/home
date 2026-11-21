@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files/custom_components/house_battery_control"))
 try:
     from planners import (
-        BatteryParameters, BatteryPolicy, Simulator, SimulatorParams, Efficiency, Energy, EV, EVParameters,
+        BatteryParameters, BatteryPolicy, Simulator, SimulatorParams, Efficiency, Energy, EVChargeLimit, EVParameters,
         EVState, ForecastInterval, GridChargingWindow, Interval, PlanningRequest, Power, Price,
         ScheduleInterval, SimulatedInterval, SimulationState, State, Observation, EnergyTargetRange, TariffClassification, PlanningResult,
     )
@@ -133,13 +133,12 @@ def test_forced_export_and_disconnected_dynamic_window() -> None:
 
 def test_ev_finishes_but_permission_survives_until_settlement_boundary() -> None:
     req = request()
-    ev = EV(EVParameters(energy("63"), Efficiency(Decimal(".9"))), EVState(energy("61.668")))
     req = replace(
         req,
-        ev_state=ev.state,
+        ev_state=EVState(energy("61.668")),
         simulator_params=replace(
             req.simulator_params,
-            ev_parameters=ev.parameters,
+            ev_parameters=EVParameters(energy("63"), Efficiency(Decimal(".9"))),
             ev_charging_intervals=(req.simulator_params.horizon,),
             grid_charging_windows=(GridChargingWindow(req.simulator_params.horizon, False),),
         ),
@@ -555,3 +554,41 @@ def test_unforced_saturation_preserves_high_precision_floor() -> None:
     rows = Simulator(params).step(initial, ScheduleInterval(params.horizon, None))
     assert rows[-1].end.battery_energy == floor
     assert all(row.end.battery_energy >= floor for row in rows)
+
+
+def test_planning_result_requires_state_continuity_at_command_boundaries() -> None:
+    req = request()
+    sim = Simulator(req.simulator_params)
+    first = ScheduleInterval(span(0, 30), None)
+    second = ScheduleInterval(span(30, 60), None)
+    before = sim.step(req.initial_simulation_state, first)
+    after = sim.step(replace(before[-1].end, battery_energy=energy("10")), second)
+    with pytest.raises(ValueError, match="preceding end state"):
+        PlanningResult(None, START, (first, second), before + after)
+
+
+@pytest.mark.parametrize(("limit", "soc", "minutes", "total"), [
+    (EVChargeLimit.BATTERY_CAPACITY, "1", [10, 35], "1"),
+    (EVChargeLimit.BATTERY_CAPACITY, "2", [], "0"),
+    (EVChargeLimit.UNLIMITED, None, [10, 50], "2"),
+    (EVChargeLimit.UNLIMITED, "2", [10, 50], "2"),
+])
+def test_ev_charge_limit_applies_to_forecast_and_transitions(
+    limit: EVChargeLimit, soc: str | None, minutes: list[int], total: str,
+) -> None:
+    """The finite and unlimited forecasts agree with actual simulated charger demand."""
+    req = request()
+    vehicle = EVParameters(energy("2"), Efficiency(Decimal(1)))
+    params = replace(req.simulator_params, ev_parameters=vehicle, ev_charge_limit=limit,
+                     ev_charging_power=power("4"), ev_charging_intervals=(span(0, 10), span(30, 50)))
+    initial = EVState(energy(soc)) if soc is not None else None
+    simulator = Simulator(params)
+    start = replace(req, simulator_params=params, ev_state=initial).initial_simulation_state
+    assert simulator.ev_consumption(start, params.horizon.end) == Decimal(total)
+    expected = simulator.expected_ev_charging(initial)
+    assert [i.end for i in expected] == [START + timedelta(minutes=n) for n in minutes]
+    rows = run(replace(req, simulator_params=params, ev_state=initial), power("0"))
+    assert abs(sum(r.ev_consumption for r in rows) - Decimal(total)) < Decimal("1e-24")
+    assert [r.interval for r in rows if r.ev_consumption] == list(expected)
+    assert rows[-1].end.ev_battery_energy == (None if initial is None else vehicle.battery_capacity)
+    assert params.ev_parameters == vehicle
