@@ -120,7 +120,7 @@ def compare(job: tuple[Window, History]) -> dict:
     while i < window.end:
         fallbacks += history.rows[i].ev_meter_fallback
         i += STEP
-    scores = {scheme: asdict(run(history, window.start, window.end, scheme)) for scheme in SCHEMES}
+    scores = {scheme: asdict(run(history, window.start, window.end, scheme, external_events_only=True)) for scheme in SCHEMES}
     controls = {s: scores[s].pop("controls") for s in SCHEMES}
     differences = {s: first_difference(controls["legacy"], controls[s]) for s in SCHEMES[1:]}
     if len({scores[s]["ev_consumption"] for s in SCHEMES}) != 1:
@@ -197,7 +197,8 @@ def main() -> None:
                *sorted(tests.glob("recorder_*.py")), tests / "planner_backtest.py",
                tests.parent / "files/custom_components/house_battery_control/planner.py"]
     versions = {str(src.relative_to(tests.parent)): sha256(src.read_bytes()).hexdigest() for src in sources}
-    report = {"cold_start": "unforced", "finite_ev_arrival_soc_percent": 75,
+    report = {"settlement": "half-hour sensitivity with modelled household load",
+              "decision_clock": "common external events", "cold_start": "unforced", "finite_ev_arrival_soc_percent": 75,
               "initial_ev_capacity_kwh": 63, "source_sha256": versions, "seed": seed, "data_sha256": hashes,
               "lookahead_hours": 12, "schemes": SCHEMES, "windows": []}
     print(f"Seed {seed}", flush=True)

@@ -16,7 +16,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from fractions import Fraction
-from typing import TYPE_CHECKING, Iterator, Literal
+from time import perf_counter
+from typing import TYPE_CHECKING, Callable, Iterator, Literal
 
 from custom_components.house_battery_control.planners import (
     HeuristicPlanner, Energy, EVChargeLimit, EVState, ForecastInterval, GridChargingWindow, Interval, Observation,
@@ -177,8 +178,27 @@ def applied_controls(schedule: Schedule, now: datetime, external: datetime, *, e
 
 def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
         planner: Literal["legacy"] | SearchPlanner | HeuristicPlanner | None = None,
-        external_events_only: bool = False) -> ReplayResult:
-    """Score first controls through a contiguous window using a common settlement trace."""
+        external_events_only: bool = False,
+        physical: dict[datetime, tuple[ForecastInterval, ...]] | None = None,
+        checkpoint: Callable[[datetime, Decimal, Decimal, Decimal, Decimal], None] | None = None,
+        decision_times: list[float] | None = None, use_plan: bool = False) -> ReplayResult:
+    """Apply scheduled controls and price actual transfers over a contiguous window.
+
+    Args:
+        history: Published forecast inputs, observed permissions and settlement prices.
+        start: Inclusive opening half-hour.
+        end: Exclusive closing half-hour.
+        scheme: EV demand assumption supplied to the planning request.
+        planner: Policy to run, defaulting to the scheme’s original benchmark planner.
+        external_events_only: Replan on the common publication and meter clock.
+        physical: Chronological PV and site consumption by settlement half-hour.
+        checkpoint: Receives time, cumulative import expense, export revenue, wear and battery energy.
+        decision_times: Optional destination for planner call durations in seconds.
+        use_plan: Use the public plan method with its configured acceptance criterion.
+
+    Returns:
+        Settled totals, applied controls and optional search diagnostics.
+    """
     if scheme not in ("legacy", "assumed_ev_soc", "infinite_ev"):
         raise ValueError(f"unknown scheme {scheme}")
     if start != bin_start(start) or end != bin_start(end) or end <= start:
@@ -192,7 +212,7 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
     if planner is None:
         planner = "legacy" if scheme == "legacy" else SearchPlanner()
     search = None if planner == "legacy" else planner
-    certificates = Certificates() if search is not None else None
+    certificates = Certificates() if search is not None and not use_plan else None
     opening = history.rows[start].opening
     state = SimulationState(start, Energy(opening), None, None)
     revisions = sorted(history.revisions(start, end))
@@ -212,25 +232,31 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
         observation_at = history.rows[start].opening_at if decisions == 0 else now
         request = PlanningRequest(params, State(Observation(state.battery_energy, observation_at),
                                                 Observation(installed, now)), ev, POLICY, previous)
+        clock = perf_counter()
         if search is None:
             previous = PLANNER.plan(request)
+        elif use_plan:
+            previous = search.plan(request)
         else:
             report = search.search(request)
             assert certificates is not None
             certificates.record(report.gap)
             previous = report.result
+        if decision_times is not None:
+            decision_times.append(perf_counter() - clock)
         if decisions == 0:
             first_power = previous.schedule[0].forced_battery_power
         decisions += 1
         index = bisect_right(revisions, now)
         external = min(at + BIN, revisions[index] if index < len(revisions) else end)
-        # Half-hourly measured charger demand is fixed site load, independent
-        # of the planner's EV model. Permission follows the observed guard.
         interval = Interval(at, at + BIN)
-        actual = ForecastInterval(interval, Energy(row.pv), Energy(row.load + row.ev),
-                                  Price(row.buy), Price(row.sell), PEAK)
+        if physical is None:
+            site = (ForecastInterval(interval, Energy(row.pv), Energy(row.load + row.ev),
+                                     Price(row.buy), Price(row.sell), PEAK),)
+        else:
+            site = physical[at]
         windows = (GridChargingWindow(interval, True),) if is_static(at) or history.authorized(now) else ()
-        simulator = Simulator(SimulatorParams(interval, HOUSE, (actual,), windows, None, CHARGER, ()))
+        simulator = Simulator(SimulatorParams(interval, HOUSE, site, windows, None, CHARGER, ()))
         for command in applied_controls(previous.schedule, now, external, external_events_only=external_events_only):
             installed = command.forced_battery_power
             controls.append((command.interval.start, command.interval.end, installed, command.target_energy))
@@ -248,7 +274,10 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
         if state.at <= now:
             raise RuntimeError(f"planner failed to advance at {now}")
         if state.at == interval.end:
-            ev_load += row.ev
+            ev_load += (sum(r.house_consumption for r in physical[at]) - row.load
+                        if physical is not None else row.ev)
+            if checkpoint is not None:
+                checkpoint(state.at, imports, revenue, wear, state.battery_energy)
     return ReplayResult(imports - revenue + wear, imports, revenue, wear, opening, state.battery_energy,
                         minimum, ev_load, pre_export, pre_charge, static_discharge, tuple(static_starts),
                         first_power, decisions, certificates, tuple(controls))

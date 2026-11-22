@@ -273,9 +273,9 @@ def load_snapshot(path: Path) -> History:
     return History(rows, streams, dispatch, buy, publications, permissions, sorted(events), actual_pv)
 
 @cache
-def load_history() -> History:
+def load_history(path: Path = FIXTURE) -> History:
     """Load the checked-in, account-independent fixed benchmark inputs."""
-    with gzip.open(FIXTURE, "rt") as stream:
+    with gzip.open(path, "rt") as stream:
         data = json.load(stream)
     dt = datetime.fromisoformat
     rows = {dt(t): Row(*(Decimal(v) for v in values[:6]), dt(values[6]), values[7],

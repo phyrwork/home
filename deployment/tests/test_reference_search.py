@@ -122,3 +122,49 @@ def test_reference_menu_rejects_uninstallable_power_settings():
         ControlDomain(times, (power("0"),), (), ())
     with pytest.raises(PlanningRequestError, match="equipment setting"):
         ControlDomain(times, (power("2"),), (energy("10"),), ()).commands(req)
+
+
+def test_physical_score_prices_import_and_export_separately_within_a_minute():
+    from planners.operating_cost import OperatingCost
+
+    req = request()
+    horizon = span(0, 1)
+    split = START + timedelta(seconds=30)
+    base, = req.simulator_params.forecast
+    base = replace(base, import_price=Price(Decimal(".40")), export_price=Price(Decimal(".10")))
+    rows = (replace(base, interval=Interval(START, split), pv_generation=energy(".1"), house_consumption=energy("0")),
+            replace(base, interval=Interval(split, horizon.end), pv_generation=energy("0"), house_consumption=energy(".1")))
+    params = replace(req.simulator_params, horizon=horizon, forecast=rows)
+    req = replace(req, simulator_params=params, state=replace(req.state, battery_energy=replace(
+        req.state.battery_energy, value=params.battery_parameters.minimum_energy)))
+    reference = ReferencePlanner(ControlDomain((START, horizon.end), (None,), (), ())).search(req)
+    replay = Simulator(params).step(req.initial_simulation_state, ScheduleInterval(horizon, None))
+    assert OperatingCost(req)(replay) == reference.cost == Fraction(3, 100)
+
+
+def test_frozen_forecast_optimum_includes_legacy_witness():
+    from planners.legacy import LegacyPlanner
+    from planners.operating_cost import OperatingCost
+
+    req = request()
+    horizon = span(0, 2)
+    base, = req.simulator_params.forecast
+    req = replace(req, simulator_params=replace(req.simulator_params, horizon=horizon, forecast=(
+        replace(base, interval=horizon, house_consumption=energy(".02")),)))
+    legacy = LegacyPlanner(timedelta(minutes=10)).plan(req)
+    times = tuple(sorted({leg.interval.start for leg in legacy.schedule} | {req.simulator_params.horizon.end}))
+    battery = req.simulator_params.battery_parameters
+    charge = {leg.target_energy for leg in legacy.schedule if (leg.forced_battery_power or 0) > 0}
+    discharge = {leg.target_energy for leg in legacy.schedule if (leg.forced_battery_power or 0) < 0}
+    domain = ControlDomain(times, (None, battery.maximum_charge_power, power("-4")),
+                           tuple(sorted(charge | {energy("10")})), tuple(sorted(discharge | {energy("1")})))
+    optimum = ReferencePlanner(domain).search(req)
+    state = req.initial_simulation_state
+    simulator = Simulator(req.simulator_params)
+    score = OperatingCost(req)
+    legacy_cost = Fraction(0)
+    for leg in legacy.schedule:
+        transitions = simulator.step(state, leg)
+        legacy_cost += score(transitions)
+        state = transitions[-1].end
+    assert optimum.cost <= legacy_cost
