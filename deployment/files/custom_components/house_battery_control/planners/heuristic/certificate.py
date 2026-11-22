@@ -5,8 +5,8 @@ from decimal import Decimal, DecimalException, Overflow, getcontext
 from fractions import Fraction
 from typing import TypeVar
 
-from .relaxation import _slabs, _trace
-from .types import PlanningRequest
+from ..relaxation import _slabs, _trace
+from ..types import PlanningRequest
 
 T = TypeVar("T")
 _TICK = timedelta(microseconds=1)

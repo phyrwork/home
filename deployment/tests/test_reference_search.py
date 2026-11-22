@@ -33,11 +33,11 @@ def test_segmented_schedule_oracle_with_signed_prices_and_wear():
                          (".1", "-.22", ".01"), ("1", ".85", "-.1"), (".25", ".25", ".8")]))
     params = replace(params, forecast=forecast, grid_charging_windows=(GridChargingWindow(params.horizon, True),))
     req = replace(req, simulator_params=params)
-    domain = ControlDomain(times, (None, power("0"), power("3"), power("-4")),
+    domain = ControlDomain(times, (None, power("4"), power("-4")),
                            (energy("5.2"), energy("10")), (energy("1"),))
     result = ReferencePlanner(domain).search(req)
-    modes = [(None, None), (power("0"), None), (power("3"), energy("5.2")),
-             (power("3"), energy("10")), (power("-4"), energy("1"))]
+    modes = [(None, None), (power("4"), energy("5.2")),
+             (power("4"), energy("10")), (power("-4"), energy("1"))]
     cost_values = []
     sim = Simulator(params)
     for size in range(len(times) - 1):
@@ -55,7 +55,7 @@ def test_segmented_schedule_oracle_with_signed_prices_and_wear():
                                  / Fraction(params.battery_parameters.discharge_efficiency))
                     state = rows[-1].end
                 cost_values.append(cost)
-    assert len(cost_values) == 180
+    assert len(cost_values) == 100
     assert min(cost_values) == result.cost
     assert result.metrics.dominated_edges > 0
     assert result == ReferencePlanner(domain).search(req)
@@ -68,7 +68,7 @@ def test_nonnegative_suffix_bound():
     req = replace(req, simulator_params=replace(params, forecast=(replace(
         tariff, house_consumption=energy("0"), export_price=Price(Decimal(0))),)))
     times = (START, span(0, 30).end, params.horizon.end)
-    domain = ControlDomain(times, (None, power("0")), (), ())
+    domain = ControlDomain(times, (None,), (), ())
     outcome = ReferencePlanner(domain).search(req)
     assert outcome.cost == 0
     assert outcome.metrics.bound_pruned_states > 0
@@ -109,7 +109,16 @@ def test_split_hold_cannot_create_ev_qualification_in_optimizer():
                      grid_charging_windows=(GridChargingWindow(horizon, False),))
     req = replace(req, simulator_params=params, ev_state=EVState(energy("0")))
     domain = ControlDomain((START, START + timedelta(microseconds=6), half, horizon.end),
-                           (power("0"), power("4")), (energy("10"),), ())
+                           (None, power("4")), (energy("10"),), ())
     result = ReferencePlanner(domain).search(req)
     assert sum(r.battery_charge for r in result.result.simulation if r.start.at >= half) == 0
     assert result.cost == ReferencePlanner(replace(domain, times=(START, half, horizon.end))).search(req).cost
+
+
+def test_reference_menu_rejects_uninstallable_power_settings():
+    req = request()
+    times = (START, req.simulator_params.horizon.end)
+    with pytest.raises(ValueError, match="forced zero"):
+        ControlDomain(times, (power("0"),), (), ())
+    with pytest.raises(PlanningRequestError, match="equipment setting"):
+        ControlDomain(times, (power("2"),), (energy("10"),), ()).commands(req)

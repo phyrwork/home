@@ -13,9 +13,9 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import TypeVar
 
-from .operating_cost import OperatingCost
-from .simulator import Simulator
-from .types import (
+from ..operating_cost import OperatingCost
+from ..simulator import Simulator
+from ..types import (
     Energy, Interval, PlanningRequest, Power, Schedule, ScheduleInterval, SimulationState,
 )
 
@@ -23,7 +23,6 @@ T = TypeVar("T")
 
 _TICK = timedelta(microseconds=1)
 _HOUR = 3_600_000_000
-_ZERO = Decimal(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +105,6 @@ def refine(request: PlanningRequest[T], seed_schedule: Schedule, edge_budget: in
     params = request.simulator_params
     battery = params.battery_parameters
     sim = Simulator(params)
-    starts = [f.interval.start for f in params.forecast]
     price = OperatingCost(request)
     reserve = Fraction(battery.minimum_energy) + Fraction(request.battery_policy.reserve_margin)
     floor = battery.discharge_targets.at_least(Energy(battery.minimum_energy + request.battery_policy.reserve_margin))
@@ -150,30 +148,22 @@ def refine(request: PlanningRequest[T], seed_schedule: Schedule, edge_budget: in
             frontier = list(dict.fromkeys([frontier[0], high, low, *frontier]))
         width = min(len(frontier), max(1, quota // 8))
         seed = seed_schedule[bisect_right(seed_starts, start) - 1]
-        forecast = params.forecast[bisect_right(starts, start) - 1]
-        deficit = (forecast.house_consumption - forecast.pv_generation) * _HOUR / (
-            (forecast.interval.end - forecast.interval.start) // _TICK)
         for index, label in enumerate(frontier[:width]):
             stop = edges + (cutoff - edges) // (width - index)
             stored = label.state.battery_energy
             targets: list[tuple[Power | None, Energy | None]] = [
-                (seed.forced_battery_power, seed.target_energy), (None, None), (Power(_ZERO), None),
+                (seed.forced_battery_power, seed.target_energy), (None, None),
             ]
             if floor is not None and floor < stored:
-                targets.append((Power(-battery.maximum_discharge_power), floor))
+                targets.append((Power(battery.maximum_discharge_power.copy_negate()), floor))
             if ceiling is not None and ceiling > stored:
                 targets.append((battery.maximum_charge_power, ceiling))
-            net = deficit + sim.ev_charging_power(label.state)
-            if floor is not None and floor < stored and 0 < net < battery.maximum_discharge_power:
-                targets.append((Power(-net), floor))
-            if ceiling is not None and ceiling > stored and 0 < -net < battery.maximum_charge_power:
-                targets.append((Power(-net), ceiling))
             # Include nearest installable barriers on both sides of the label;
             # reaching one mid-command can release to unforced load following.
             if floor is not None:
                 near = battery.discharge_targets.at_most(Energy(stored - battery.discharge_targets.step))
                 if near is not None and floor <= near < stored:
-                    targets.append((Power(-battery.maximum_discharge_power), near))
+                    targets.append((Power(battery.maximum_discharge_power.copy_negate()), near))
             if ceiling is not None:
                 near = battery.charge_targets.at_least(Energy(stored + battery.charge_targets.step))
                 if near is not None and stored < near <= ceiling:

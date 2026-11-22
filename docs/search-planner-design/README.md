@@ -2,7 +2,11 @@
 
 Investigation baseline: `a735581`. The scope is a deterministic schedule for one supplied forecast. Minimise the sum of grid import × import price, minus grid export × export price, plus AC battery discharge / discharge efficiency × wear per stored kWh. Use the forecast applicable to each simulator transition. Every feasible terminal state has continuation cost zero. The benchmark reports opening and closing inventory and terminal shortfall in kWh. We introduce no required SOC at 05:30. Any configured restriction on forced export, including a household reserve, must have an explicit feasibility predicate applied identically to the search, oracle and benchmark incumbents. The simulator's physical floor and target release govern ordinary drawdown. Clarify the strategy's required reserve calculation before production comparisons; the legacy strategy's derived deadlines are not implicit constraints of the optimizer.
 
-## Chosen approach
+## Installable battery controls
+
+All planners share the battery equipment's three settings: unforced operation, maximum charge to an installable ceiling, and maximum discharge to an installable floor. Unforced operation can draw on stored energy to supply the house. The continuous relaxation may consider intermediate rates to calculate a bound. Its candidate schedules use the equipment settings and are replayed before scoring.
+
+## Original council proposal (historical)
 
 Use a chronological state-space search for **feasible schedules**, with a separately checked lower bound on remaining operating cost. On a declared finite control domain the reference algorithm is a shortest path on an acyclic graph. A continuous-energy Bellman relaxation can supply much stronger bounds and candidate schedules. The relaxation is an aid to search; using it as the plant or silently accepting its minimum would lose installation and timing semantics.
 
@@ -25,11 +29,11 @@ Run `python3.11 docs/search-planner-design/verify.py` from the repository root. 
 | --- | --- |
 | Horizon ends at 05:30, empty 1 kWh battery, 7p charge, no load | Minimum £0; leaving it empty is optimal |
 | Same start, another half hour of 2 kW demand at 40p | Minimum £0.07; full at 05:30 supplies the subsequent 1 kWh |
-| Surplus PV, negative export price | Grid-neutral +1 kW wins at £0 with a 2 kW maximum |
+| Surplus PV, negative export price | Relaxed +1 kW gives £0; the best installable whole-hour control with a 2 kW maximum costs £0.20 |
 | 1 h, 0.25 kWh initially full, 1 kW, buy 1p/sell 10p | 6,561 restricted schedules searched, replay equals £−0.05875 bound; interior cycling matters |
 | Only zero installable charge ceiling | £0.07 relaxed versus £0.40 attainable; £0.33 gap must survive |
 | Same EV hold with an extra six-microsecond cut | Baseline: 0 versus 2 kWh. After the EV integration fix: 0 in both runs |
-| Full-state command-edge DP versus independent enumeration of every segmentation and command assignment | All 180 schedules covered; minimum £−0.035. Continuing vs reinstalling a released command yields 0 vs 0.5 kWh |
+| Full-state command-edge DP versus independent enumeration of every segmentation and command assignment | All 100 schedules covered; minimum £−0.035. Continuing vs reinstalling a released command yields 0 vs 0.5 kWh |
 
 Before production, verify the rectangular/tick arithmetic against independently scored signed-price cases, non-unit efficiency and wear, below-floor starts, arbitrary target offsets and clock rounding; scale from tiny exact oracles to the nine offline backtests. Measure reached states, candidate/control counts, gap, time and memory per request, including changing lookahead in the recorder-backed replays. Keep design certificates, finite-domain optima, and backtest scores distinct. No production search or deployment is part of this investigation.
 
@@ -51,19 +55,17 @@ The review resolved two scope questions. A legacy seed is eligible to prune only
 
 The simulator now carries the exact remainder of EV stored energy across house-control boundaries and rounds the EV completion time up to the first representable microsecond. The regression covers completion one microsecond before, exactly at, and one microsecond after settlement. The broader bound-equivalence gate still applies.
 
-## Implemented planner
+## Exact minute planner
 
-`SearchPlanner().search(request)` returns a replayed schedule, its operating cost in GBP, a lower bound where available, and the difference between them. A zero gap proves optimality for the reported domain. With a positive gap the true minimum lies between the bound and the replay cost. The gap applies to one forecast and starting state.
+The default `SearchPlanner` minimises operating cost on whole UTC minutes, with a partial first or last minute when necessary. Each step may release control, charge at the configured maximum to an installable ceiling, or discharge at the configured maximum to a legal floor. A target hit caps the step's transfer. The following minute can install a new control. Terminal stored energy has zero reward. Energy and costs have exact rational semantics; the public simulated intervals render these in Decimal units.
 
-`SearchPlanner(domain=ControlDomain(...)).plan(request)` searches every segmentation and command in the supplied menu. It retains the cheapest prefix for each identical full simulator state at a command boundary. This supports exhaustive verification on small instances. Even the binary decision of switching or continuing at every microsecond over 12 hours has over 43 billion potential switch instants.
+EV draw and permission are determined by the request before searching. Each minute integrates PV, house load and EV consumption, uses duration-weighted import and export rates, and limits charging to the authorised duration. Settlement uses the signed net energy of the step. Within a direction, an already-met target releases, every strictly interior target has its own outcome, and every target at or beyond maximum reach is represented by the nearest such target.
 
-With unrestricted controls the planner first propagates an exact rational, piecewise-linear cost frontier over stored battery energy. Changes in price, site flows, EV activity and permission determine the time intervals. Backtracking that frontier supplies signed powers and switching times, including grid-neutral power and cycling inside a single price interval. The planner converts these to installable targets and compares complete simulator replays with unforced and hold schedules. Forced discharge requires a target at or above the minimum energy plus the reserve margin. Once released, unforced demand following may draw down to the physical minimum.
+At a given minute and identical stored energy, only the cheapest prefix is necessary: the available controls, subsequent energy and all future costs coincide. The implementation uses common-denominator integers for energy and money. It never groups energies by rounded SOC. A complete feasible path supplies an upper bound, and optimistic suffix costs bound the remaining achievable operating cost. A returned schedule is optimal for the specified minute model. An interrupted search yields no benchmark cost. The optional explicit control-domain reference solver uses its own whole-command simulator semantics.
 
-The reconstructed schedule has a 512-command budget. When the best replay exceeds the ideal model's cost by more than £0.0001, a second search explores up to 120 additional simulator edges by default. It explores alternative targets, powers and both forward and backward switching times. A final local search tests replacements for each of the first eight commands, in order. It preserves subsequent switching times, replays the complete resulting schedule, and accepts cheaper schedules. The options are hold, unforced, maximum charge or maximum discharge with a legal target. These budgets affect witness discovery. The separate lower-bound calculation accounts for Decimal rounding and event timing and falls back to a more permissive physical bound outside its documented parameter range.
+The historical numbers below describe earlier planners. Resource measurements for the exact implementation, including time-limited runs, are in [the memory profile](memory-profile.md).
 
-By default `plan(request)` requires a zero gap. Callers can supply an absolute tolerance in GBP, e.g. `SearchPlanner(max_cost_gap=Fraction(1, 100))` for a one-penny guarantee. If the guarantee cannot be met, the planner raises `PlanningRequestError`. The recorder comparison evaluates search candidates and records their certificate gaps separately from operating cost. Terminal inventory has zero reward in the search. The backtest ranks realised operating cost and reports opening energy, closing energy and terminal shortfall separately.
-
-### Offline comparison
+### Earlier offline comparison
 
 Both planners see a rolling 12-hour forecast through the scoring cutoff. Only actions realised through the cutoff contribute to operating cost. The synthetic evening scenarios continue with 12 hours of peak import at 30p/kWh, export at 15p/kWh, 0.8 kW house load and 0.25 kW PV. The hand-calculated two-hour example checks finite-horizon arithmetic and is excluded from the comparison. Positive savings mean search was cheaper. Closing energy shows how much inventory each run carries forward. The November periods overlap.
 
@@ -80,7 +82,7 @@ Both planners see a rolling 12-hour forecast through the scoring cutoff. Only ac
 
 In the continuing evening dispatch, both planners exported 13.350 kWh before 23:30. Search entered static off-peak with 20.086 kWh and legacy with 18.835 kWh. When the EV finished early, search exported 21.546 kWh before 23:30 and entered with 1.000 kWh. Legacy exported 18.869 kWh and entered with 2.473 kWh. These scenarios isolate when search actually creates more evening discharge opportunity.
 
-The benchmark prints per-planner elapsed time across every replan, plus edge counts, explored graph states and peak traced Python memory for each opening search. Run it from the repository root with `PYTHONPATH=deployment/files:deployment deployment/.venv/bin/python -m pytest -qs deployment/tests/test_planner_backtests.py`.
+The benchmark prints per-planner elapsed time across replans. The [memory profile](memory-profile.md) measures process peak RSS separately. Run it from the repository root with `PYTHONPATH=deployment/files:deployment deployment/.venv/bin/python -m pytest -qs deployment/tests/test_planner_backtests.py`.
 
 ### Continuous recorder replays
 

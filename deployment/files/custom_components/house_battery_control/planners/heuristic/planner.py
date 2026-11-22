@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from decimal import Decimal
 from fractions import Fraction
 
 from .bounds import operating_lower_bound
 from .certificate import certified_relaxation_bound
-from .errors import PlanningRequestError
-from .operating_cost import OperatingCost
+from ..errors import PlanningRequestError
+from ..operating_cost import OperatingCost
 from .refinement import refine
-from .reference import ControlDomain, ReferencePlanner
-from .relaxation import relaxed_schedule
-from .simulator import Simulator
-from .types import (
+from ..reference import ControlDomain, ReferencePlanner
+from ..relaxation import relaxed_schedule
+from ..simulator import Simulator
+from ..types import (
     Energy, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval,
 )
 
@@ -47,7 +46,7 @@ class SearchReport:
         return None if self.lower_bound is None else self.cost - self.lower_bound
 
 
-class SearchPlanner:
+class HeuristicPlanner:
     """Minimise operating cost over a finite command domain or search unrestricted controls.
 
     With a domain, all command segmentations are considered. Without one,
@@ -103,8 +102,7 @@ class SearchPlanner:
         reserve = Fraction(battery.minimum_energy) + Fraction(request.battery_policy.reserve_margin)
         score = OperatingCost(request)
         ideal, candidate = relaxed_schedule(request)
-        candidates = [candidate, (ScheduleInterval(horizon, None),),
-                      (ScheduleInterval(horizon, Power(Decimal(0))),)]
+        candidates = [candidate, (ScheduleInterval(horizon, None),)]
         best: PlanningResult[None] | None = None
         lowest: Fraction | None = None
         count = edges = 0
@@ -147,7 +145,7 @@ class SearchPlanner:
         if self._local_search_intervals and not meets_cost_gap(lowest):
             ceiling = battery.charge_targets.at_most(battery.battery_capacity)
             floor = battery.discharge_targets.at_least(Energy(battery.minimum_energy + request.battery_policy.reserve_margin))
-            settings: list[tuple[Power | None, Energy | None]] = [(None, None), (Power(Decimal(0)), None)]
+            settings: list[tuple[Power | None, Energy | None]] = [(None, None)]
             if ceiling is not None:
                 settings.append((battery.maximum_charge_power, ceiling))
             if floor is not None and Fraction(floor) >= reserve:

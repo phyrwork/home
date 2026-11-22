@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files/custom_components/house_battery_control"))
 try:
     from planners import Efficiency, EnergyTargetRange, GridChargingWindow, Observation, Price
-    from planners.bounds import operating_lower_bound
+    from planners.heuristic.bounds import operating_lower_bound
     from planners.reference import ControlDomain, ReferencePlanner
 finally:
     sys.path.pop(0)
@@ -30,7 +30,7 @@ def test_bound_covers_signed_prices_and_partitioned_decimal_rows(buy, sell, pv, 
     req = replace(req, simulator_params=replace(params, forecast=(tariff,),
                   grid_charging_windows=(GridChargingWindow(params.horizon, True),)))
     domain = ControlDomain((START, span(0, 17).end, span(0, 31).end, params.horizon.end),
-                           (None, power("0"), power("2"), power("-3")), (energy("10"),), (energy("1"),))
+                           (None, power("4"), power("-4")), (energy("10"),), (energy("1"),))
     with localcontext() as ctx:
         ctx.prec = precision
         bound = operating_lower_bound(req)
@@ -70,7 +70,8 @@ def test_certificate_declined_when_overflow_can_saturate_to_finite_cost() -> Non
     tariff, = params.forecast
     req = replace(req, simulator_params=replace(params, horizon=horizon, forecast=(
         replace(tariff, interval=horizon, house_consumption=energy("1000000")),)))
-    domain = ControlDomain((horizon.start, horizon.end), (power("0"),), (), ())
+    req = replace(req, state=replace(req.state, battery_energy=replace(req.state.battery_energy, value=params.battery_parameters.minimum_energy)))
+    domain = ControlDomain((horizon.start, horizon.end), (None,), (), ())
     with localcontext() as ctx:
         ctx.Emax = 3
         ctx.Emin = -50

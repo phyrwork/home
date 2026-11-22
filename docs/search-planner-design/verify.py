@@ -124,8 +124,8 @@ def partition_check() -> None:
     for extra in ([], [midnight + timedelta(microseconds=6)]):
         state = SimulationState(midnight, Energy(Decimal(0)), Energy(Decimal(0)), None)
         for end in [*extra, half]:
-            hold = ScheduleInterval(Interval(state.at, end), Power(Decimal(0)))
-            state = simulator.step(state, hold)[-1].end
+            control = ScheduleInterval(Interval(state.at, end), None)
+            state = simulator.step(state, control)[-1].end
         charge = ScheduleInterval(Interval(half, base.horizon.end), Power(Decimal(4)), Energy(Decimal(10)))
         delivered.append(sum(row.battery_charge for row in simulator.step(state, charge)))
     assert delivered == [0, 0], delivered
@@ -166,7 +166,7 @@ def whole_command_check() -> None:
     sim = Simulator(context)
     times = [START, *(f.interval.end for f in context.forecast)]
     initial = SimulationState(START, Energy(Decimal(0)), None, None)
-    modes = [(None, None), (Power(Decimal(0)), None), (Power(Decimal(2)), Energy(Decimal(".5"))),
+    modes = [(None, None), (Power(Decimal(2)), Energy(Decimal(".5"))),
              (Power(Decimal(2)), Energy(Decimal(1))), (Power(Decimal(-2)), Energy(Decimal(0)))]
 
     def step_cost(state: SimulationState, end: datetime, mode: tuple[Power | None, Energy | None]) -> tuple[SimulationState, F]:
@@ -195,12 +195,12 @@ def whole_command_check() -> None:
                     state, edge = step_cost(state, end, mode)
                     cost += edge
                 costs.append(cost)
-    assert len(costs) == 180 and min(costs) == min(layers[-1].values())
+    assert len(costs) == 100 and min(costs) == min(layers[-1].values())
     # A released charge stays released on one long edge. A fresh command
     # at the third boundary can charge again after the intervening demand.
-    long, _ = step_cost(initial, times[-1], modes[2])
-    mid, _ = step_cost(initial, times[2], modes[2])
-    rearmed, _ = step_cost(mid, times[-1], modes[2])
+    long, _ = step_cost(initial, times[-1], modes[1])
+    mid, _ = step_cost(initial, times[2], modes[1])
+    rearmed, _ = step_cost(mid, times[-1], modes[1])
     assert (long.battery_energy, rearmed.battery_energy) == (0, Decimal(".5"))
     print(f"Whole-command DAG vs all {len(costs)} schedules: GBP {decimal(min(costs))}; release latch verified")
 
@@ -208,10 +208,13 @@ def whole_command_check() -> None:
 if __name__ == "__main__":
     cheap = (F(1, 2), F(0), F(".07"), F(0), True)
     morning = (F(1, 2), F(2), F(".40"), F(0), False)
-    check("Ends at 05:30", [cheap], F(0), ONE, F(2), F(1, 2), (0, 2, -2), F(0))
-    check("Includes morning demand", [cheap, morning], F(0), ONE, F(2), F(1, 2), (0, 2, -2), F(".07"))
-    check("Grid-neutral intermediate charge", [(ONE, -ONE, F(".50"), F("-.20"), True)],
-          F(0), ONE, F(2), ONE, (0, 1, 2, -2), F(0))
+    check("Ends at 05:30", [cheap], F(0), ONE, F(2), F(1, 2), (2, -2), F(0))
+    check("Includes morning demand", [cheap, morning], F(0), ONE, F(2), F(1, 2), (2, -2), F(".07"))
+    solar = [(ONE, -ONE, F(".50"), F("-.20"), True)]
+    assert lower_bound(solar, F(0), ONE, F(2)) == 0
+    best, _ = exhaustive(solar, F(0), ONE, F(2), ONE, (2, -2))
+    assert best == F(".20")
+    print("Surplus PV: relaxed GBP 0; best whole-hour installable control GBP 0.20")
     check("Repeated interior cycles", [(ONE, F(0), F(".01"), F(".10"), True)],
           F(1, 4), F(1, 4), ONE, F(1, 8), (-1, 1), F("-.05875"))
     strict_gap()

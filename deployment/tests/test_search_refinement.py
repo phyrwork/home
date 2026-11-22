@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files/custom_compo
 try:
     from planners import (GridChargingWindow, Interval, PlanningRequest, Price, Schedule, ScheduleInterval,
                           SimulationState, Simulator)
-    from planners.refinement import _boundaries, refine
+    from planners.heuristic.refinement import _boundaries, refine
 finally:
     sys.path.pop(0)
 
@@ -38,7 +38,7 @@ def operating_cost(req: PlanningRequest, schedule: Schedule) -> Fraction:
     return total
 
 
-def test_nonmaximal_grid_balancing_power_improves_seed_within_budget() -> None:
+def test_refinement_respects_equipment_power_settings() -> None:
     req = request()
     p = req.simulator_params
     forecast = replace(p.forecast[0], house_consumption=energy("0"), pv_generation=energy("1"),
@@ -48,8 +48,8 @@ def test_nonmaximal_grid_balancing_power_improves_seed_within_budget() -> None:
     seed = (ScheduleInterval(p.horizon, None),)
     chosen, visited, edges = refine(req, seed, 80)
     assert visited > 1 and 0 < edges <= 80
-    assert operating_cost(req, chosen) == 0 < operating_cost(req, seed)
-    assert chosen == (ScheduleInterval(p.horizon, power("1"), energy("10")),)
+    assert operating_cost(req, chosen) <= operating_cost(req, seed)
+    assert all(leg.forced_battery_power in p.battery_parameters.installable_powers for leg in chosen)
     assert (chosen, visited, edges) == refine(req, seed, 80)
 
 

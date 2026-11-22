@@ -5,7 +5,7 @@ from decimal import Decimal, DecimalException, Overflow, getcontext
 from fractions import Fraction
 from typing import TypeVar
 
-from .types import PlanningRequest
+from ..types import PlanningRequest
 
 T = TypeVar("T")
 

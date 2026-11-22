@@ -34,14 +34,14 @@ def power(value: str) -> Power:
     return Power(Decimal(value))
 
 
-def request() -> PlanningRequest[None]:
+def request(charge: str = "4", discharge: str = "4") -> PlanningRequest[None]:
     horizon = span(0, 60)
     price = Price(Decimal("0.1"))
     targets = EnergyTargetRange(energy("1"), energy("10"), energy(".1"))
     params = SimulatorParams(
         horizon=horizon,
         battery_parameters=BatteryParameters(
-            energy("10"), energy("1"), power("4"), power("4"),
+            energy("10"), energy("1"), power(charge), power(discharge),
             Efficiency(Decimal(".8")), Efficiency(Decimal(".9")), targets, targets,
         ),
         forecast=(ForecastInterval(horizon, energy("0"), energy("2"), price, price, TariffClassification.PEAK),),
@@ -106,7 +106,7 @@ def test_forced_charge_clamps_to_power_and_stops_at_full() -> None:
             grid_charging_windows=(GridChargingWindow(req.simulator_params.horizon, True),),
         ),
     )
-    charging, full = run(req, power("10"))
+    charging, full = run(req, power("4"))
     assert charging.end.at == span(0, 30).end
     assert charging.battery_charge == 2 and charging.end.battery_energy == 10
     assert full.battery_charge == 0 and full.battery_discharge == 1 and full.grid_import == 0
@@ -125,14 +125,14 @@ def test_forced_export_and_disconnected_dynamic_window() -> None:
     blocked, = run(req, power("4"))
     assert blocked.ev_consumption == blocked.battery_charge == 0
     assert blocked.battery_discharge == 2
-    exporting, depleted = run(req, power("-9"))
+    exporting, depleted = run(req, power("-4"))
     assert exporting.battery_discharge == Decimal("3.6")
     assert exporting.grid_export == Decimal("1.8")
     assert depleted.end.battery_energy == 1
 
 
 def test_ev_finishes_but_permission_survives_until_settlement_boundary() -> None:
-    req = request()
+    req = request(charge="2")
     req = replace(
         req,
         ev_state=EVState(energy("61.668")),
@@ -165,13 +165,13 @@ def test_ev_can_charge_without_house_battery_window() -> None:
             ev_charging_intervals=(span(10, 40),),
         ),
     )
-    before, during, after = run(req, power("0"))
+    before, during, after = run(req, None)
     assert before.ev_consumption == after.ev_consumption == 0
     assert during.ev_consumption == Decimal("3.7") and during.end.qualified_grid_charging_until is None
 
 
 def test_invalid_step_boundaries_and_below_floor_recovery() -> None:
-    req = request()
+    req = request(charge="2")
     state = SimulationState(START, energy(".5"), None, None)
     step = Simulator(req.simulator_params).step
     for interval in (span(1, 60), span(0, 61)):
@@ -221,7 +221,7 @@ def test_existing_iog_idle_projection_checkpoints() -> None:
                        for d in data["observed"]["planned_dispatches"])
     static_start = datetime.fromisoformat("2026-09-22T23:30:00+01:00")
     horizon = Interval(dispatches[1].start, static_start + timedelta(minutes=5))
-    req = request()
+    req = request(charge="1")
     # Represent the projected standby watts as site load. EV SOC was not observed.
     standby_kw = Decimal(str(data["projection"]["ev_power_w"])) / 1000
     duration_hours = Decimal((horizon.end - horizon.start).total_seconds()) / 3600
@@ -255,7 +255,7 @@ def test_legacy_overnight_windows_deliver_elapsed_hours(start: str, end: str, ho
     """Reuse the charge guard's ordinary, spring-forward and fall-back windows."""
     window = Interval(datetime.fromisoformat(start), datetime.fromisoformat(end))
     horizon = Interval(window.start - timedelta(minutes=1), window.end + timedelta(minutes=1))
-    req = request()
+    req = request(charge="1")
     req = replace(
         req,
         state=State(Observation(energy("1"), horizon.start), Observation(None, horizon.start)),
@@ -277,7 +277,7 @@ def test_legacy_overnight_windows_deliver_elapsed_hours(start: str, end: str, ho
 @pytest.mark.parametrize(("kw", "qualified"), [(".0028", False), (".050", False), (".050001", True)])
 def test_legacy_guard_power_threshold(kw: str, qualified: bool) -> None:
     """Exercise the physical power predicate used by the smart-charge guard."""
-    req = request()
+    req = request(charge="1")
     req = replace(
         req,
         ev_state=EVState(energy("0")),
@@ -346,7 +346,7 @@ def test_shared_ev_equipment_accepts_different_branch_states() -> None:
         ev_charging_intervals=(span(0, 60),),
     )
     simulator = Simulator(params)
-    control = ScheduleInterval(span(0, 60), power("0"))
+    control = ScheduleInterval(span(0, 60), None)
     full = SimulationState(START, energy("5"), energy("63"), None)
     assert sum(row.ev_consumption for row in simulator.step(full, control)) == 0
     partial = replace(full, ev_battery_energy=energy("62"))
@@ -360,7 +360,7 @@ def test_shared_ev_equipment_accepts_different_branch_states() -> None:
 
 @pytest.mark.parametrize(("forced", "target"), [("2", "5.8"), ("-3.6", "3")])
 def test_target_releases_to_house_demand(forced: str, target: str) -> None:
-    req = request()
+    req = request(charge="2", discharge="3.6")
     params = replace(req.simulator_params, grid_charging_windows=(GridChargingWindow(span(0, 60), True),))
     # A later forecast boundary must not re-arm charging after ordinary drawdown.
     forecast = replace(params.forecast[0], interval=span(0, 45), house_consumption=energy("1.5"))
@@ -387,13 +387,21 @@ def test_target_range_rounding_and_infeasible_limits() -> None:
 
 def test_control_requires_installable_directional_target() -> None:
     req = request()
-    for forced, target in ((power("1"), None), (power("0"), energy("2")), (None, energy("2"))):
+    for forced, target in ((power("1"), None), (None, energy("2"))):
         with pytest.raises(ValueError, match="target_energy"):
             ScheduleInterval(span(0, 60), forced, target)
+    for target in (None, energy("2")):
+        with pytest.raises(ValueError, match="forced zero"):
+            ScheduleInterval(span(0, 60), power("0"), target)
+    for setting in ("1", "-1", "5", "-5"):
+        with pytest.raises(ValueError, match="equipment maximum"):
+            Simulator(req.simulator_params).step(
+                req.initial_simulation_state, ScheduleInterval(span(0, 60), power(setting), energy("5"))
+            )
     with pytest.raises(ValueError, match="installable"):
         Simulator(req.simulator_params).step(
             SimulationState(START, energy("5"), None, None),
-            ScheduleInterval(span(0, 60), power("-1"), energy("2.05")),
+            ScheduleInterval(span(0, 60), power("-4"), energy("2.05")),
         )
 
 
@@ -511,7 +519,7 @@ def test_ev_completion_is_independent_of_house_control_partitions(
         state = SimulationState(START, energy("5"), energy("0"), None)
         trace = []
         for end in [*cuts, half]:
-            trace.extend(simulator.step(state, ScheduleInterval(Interval(state.at, end), power("0"))))
+            trace.extend(simulator.step(state, ScheduleInterval(Interval(state.at, end), None)))
             state = trace[-1].end
         results.append(state)
         trace.extend(simulator.step(state, ScheduleInterval(span(30, 60), power("4"), energy("10"))))
@@ -524,15 +532,15 @@ def test_ev_completion_is_independent_of_house_control_partitions(
 
 def test_high_precision_capacity_survives_hold_and_tiny_discharge() -> None:
     """An input above the context precision remains within capacity at every boundary."""
-    base = request()
+    base = request(discharge="1e-30")
     capacity = energy("10.000000000000000000000000009")
     params = base.simulator_params
-    forecast = tuple(replace(params.forecast[0], interval=interval) for interval in (span(0, 30), span(30, 60)))
+    forecast = tuple(replace(params.forecast[0], interval=interval, house_consumption=energy("0")) for interval in (span(0, 30), span(30, 60)))
     params = replace(params, forecast=forecast, battery_parameters=replace(params.battery_parameters,
                                                                            battery_capacity=capacity))
     simulator = Simulator(params)
     initial = SimulationState(START, capacity, None, None)
-    held = simulator.step(initial, ScheduleInterval(params.horizon, power("0")))
+    held = simulator.step(initial, ScheduleInterval(params.horizon, None))
     assert all(row.end.battery_energy == capacity and row.battery_charge == row.battery_discharge == 0
                for row in held)
     discharged = simulator.step(initial, ScheduleInterval(params.horizon, power("-1e-30"), energy("1")))
@@ -540,7 +548,7 @@ def test_high_precision_capacity_survives_hold_and_tiny_discharge() -> None:
 
     from planners.search import SearchPlanner
     req = replace(base, simulator_params=params, state=replace(base.state, battery_energy=Observation(capacity, START)))
-    result = SearchPlanner(allow_uncertified=True).plan(req)
+    result = SearchPlanner().plan(req)
     assert result.simulation[-1].end.at == params.horizon.end
 
 
@@ -587,7 +595,7 @@ def test_ev_charge_limit_applies_to_forecast_and_transitions(
     assert simulator.ev_consumption(start, params.horizon.end) == Decimal(total)
     expected = simulator.expected_ev_charging(initial)
     assert [i.end for i in expected] == [START + timedelta(minutes=n) for n in minutes]
-    rows = run(replace(req, simulator_params=params, ev_state=initial), power("0"))
+    rows = run(replace(req, simulator_params=params, ev_state=initial), None)
     assert abs(sum(r.ev_consumption for r in rows) - Decimal(total)) < Decimal("1e-24")
     assert [r.interval for r in rows if r.ev_consumption] == list(expected)
     assert rows[-1].end.ev_battery_energy == (None if initial is None else vehicle.battery_capacity)

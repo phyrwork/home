@@ -1,6 +1,7 @@
 """Home Assistant-independent battery planning interfaces and planners."""
 
 from .errors import InfeasiblePlanError, PlanningError, PlanningRequestError
+from .heuristic import HeuristicPlanner
 from .legacy import LegacyPlanner
 from .planner import Planner
 from .search import ControlDomain, SearchPlanner, SearchReport
@@ -38,6 +39,7 @@ __all__ = [
     "PlanningRequestError",
     "Planner",
     "LegacyPlanner",
+    "HeuristicPlanner",
     "EVChargeLimit",
     "SearchPlanner",
     "SearchReport",

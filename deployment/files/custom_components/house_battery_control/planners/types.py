@@ -161,6 +161,11 @@ class BatteryParameters:
     discharge_targets: EnergyTargetRange
     """Installable floors for forced discharge."""
 
+    @property
+    def installable_powers(self) -> tuple[None, Power, Power]:
+        """Unforced, maximum charge and maximum discharge, respectively."""
+        return None, self.maximum_charge_power, Power(self.maximum_discharge_power.copy_negate())
+
     def __post_init__(self) -> None:
         """Validate physical bounds, target ranges and efficiency fractions."""
         for field in fields(self):
@@ -484,7 +489,7 @@ class ScheduleInterval:
     forced_battery_power: Power | None
     """Requested forced battery power.
 
-    Positive means charging; negative means discharging.
+    Positive requests maximum charge and negative requests maximum discharge.
     None means no forced operation.
     """
 
@@ -499,7 +504,9 @@ class ScheduleInterval:
             if not self.forced_battery_power.is_finite():
                 raise ValueError("forced_battery_power must be finite")
 
-        if bool(self.forced_battery_power) != (self.target_energy is not None):
+        if self.forced_battery_power == 0:
+            raise ValueError("forced zero is not an installable control")
+        if (self.forced_battery_power is not None) != (self.target_energy is not None):
             raise ValueError("only directional forced power requires target_energy")
         if self.target_energy is not None:
             if not isinstance(self.target_energy, Decimal):

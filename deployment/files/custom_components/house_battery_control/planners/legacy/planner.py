@@ -6,9 +6,9 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 
-from .errors import PlanningRequestError
-from .simulator import Simulator, _limit_time
-from .types import (
+from ..errors import PlanningRequestError
+from ..simulator import Simulator, _limit_time
+from ..types import (
     Energy, Interval, Observation, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval,
     SimulatedInterval,
     SimulatorParams, TariffClassification,
@@ -174,7 +174,7 @@ def _decide(
     def control(start: datetime, end: datetime, phase: CyclePhase) -> ScheduleInterval:
         """Translate an effective leg into its installable power and target."""
         if phase is CyclePhase.DISCHARGING:
-            return ScheduleInterval(Interval(start, end), Power(-battery.maximum_discharge_power), reserve)
+            return ScheduleInterval(Interval(start, end), Power(battery.maximum_discharge_power.copy_negate()), reserve)
         return ScheduleInterval(Interval(start, end), battery.maximum_charge_power, full)
 
     def cycle(phase: CyclePhase, start: datetime, observation: datetime | None) -> FirstDecision | None:

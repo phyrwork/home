@@ -9,10 +9,10 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import TypeVar
 
-from .errors import InfeasiblePlanError, PlanningRequestError
-from .simulator import Simulator
-from .operating_cost import OperatingCost
-from .types import (
+from ..errors import InfeasiblePlanError, PlanningRequestError
+from ..simulator import Simulator
+from ..operating_cost import OperatingCost
+from ..types import (
     Energy, Interval, PlanningRequest, PlanningResult, Power, ScheduleInterval,
     SimulationState,
 )
@@ -45,6 +45,8 @@ class ControlDomain:
         for power in self.powers:
             if power is not None and (not isinstance(power, Decimal) or not power.is_finite()):
                 raise ValueError("powers must be finite Decimals or None")
+            if power == 0:
+                raise ValueError("forced zero is not an installable control")
             if power and not (self.charge_targets if power > 0 else self.discharge_targets):
                 raise ValueError("directional powers require installable targets")
 
@@ -65,8 +67,8 @@ class ControlDomain:
             if not power:
                 commands.append((power, None))
                 continue
-            if power > battery.maximum_charge_power or power < -battery.maximum_discharge_power:
-                raise PlanningRequestError("power outside equipment limits")
+            if power not in battery.installable_powers:
+                raise PlanningRequestError("power is not an installable equipment setting")
             targets = self.charge_targets if power > 0 else self.discharge_targets
             commands.extend((power, target) for target in targets if power > 0 or Fraction(target) >= reserve)
         if not commands:

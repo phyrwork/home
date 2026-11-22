@@ -6,9 +6,8 @@ not a certified lower bound for rounded simulator arithmetic.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
-from decimal import Decimal
 from fractions import Fraction
 from itertools import pairwise
 from math import ceil
@@ -78,10 +77,10 @@ def _slabs(request: PlanningRequest[T], initial: SimulationState) -> list[_Slab]
     wear = Fraction(request.battery_policy.cycle_cost)
     max_charge = Fraction(battery.maximum_charge_power)
     min_power = -Fraction(battery.maximum_discharge_power)
-    hold = ScheduleInterval(params.horizon, Power(Decimal(0)))
+    unforced = ScheduleInterval(params.horizon, None)
     slabs = []
     simulator = Simulator(params)
-    for row in simulator.transitions(initial, hold):
+    for row in simulator.transitions(replace(initial, battery_energy=battery.minimum_energy), unforced):
         at, end = row.start.at, row.end.at
         forecast = next(f for f in params.forecast if f.interval.start <= at < f.interval.end)
         forecast_ticks = (forecast.interval.end - forecast.interval.start) // _TICK
@@ -187,10 +186,6 @@ def _pulses(slab: _Slab, desired: Fraction) -> list[tuple[Fraction, int]]:
     return [(modes[-1].power, ticks)]
 
 
-def _decimal(value: Fraction) -> Decimal:
-    return Decimal(value.numerator) / Decimal(value.denominator)
-
-
 def _schedule(request: PlanningRequest[T], slabs: list[_Slab], changes: list[Fraction],
               initial: SimulationState, max_commands: int) -> Schedule:
     """Sequence dwell times in legal commands, alternating at reachable barriers."""
@@ -211,27 +206,25 @@ def _schedule(request: PlanningRequest[T], slabs: list[_Slab], changes: list[Fra
                     continue
                 stored = Fraction(state.battery_energy)
                 target = None
-                power: Power | None = Power(min(battery.maximum_charge_power, max(
-                    battery.maximum_discharge_power.copy_negate(), _decimal(mode)
-                )))
-                if mode and power == 0:
-                    continue
+                power: Power | None = None
                 if mode < 0:
                     if mode == slab.natural:
                         power = None
                         lower = battery.minimum_energy
                     elif floor is not None:
+                        power = Power(battery.maximum_discharge_power.copy_negate())
                         lower = target = floor
                     else:
                         continue
                     available = stored - Fraction(lower)
-                    rate = -mode / Fraction(battery.discharge_efficiency)
+                    rate = -(mode if power is None else Fraction(power)) / Fraction(battery.discharge_efficiency)
                 elif mode > 0:
                     if full is None:
                         continue
+                    power = battery.maximum_charge_power
                     target = full
                     available = Fraction(full) - stored
-                    rate = mode * Fraction(battery.charge_efficiency)
+                    rate = Fraction(power) * Fraction(battery.charge_efficiency)
                 else:
                     available, rate = _ZERO, _ZERO
                 if rate:
@@ -245,7 +238,7 @@ def _schedule(request: PlanningRequest[T], slabs: list[_Slab], changes: list[Fra
             else:
                 # The relaxed solution asks for a direction that the target
                 # range cannot deliver. Preserve feasibility at this barrier.
-                control = ScheduleInterval(Interval(state.at, slab.interval.end), Power(Decimal(0)))
+                control = ScheduleInterval(Interval(state.at, slab.interval.end), None)
             # An ideal solution can require billions of alternations for tiny
             # capacity and high throughput. Reserve the final command for a
             # complete, replayable tail, even if later slabs remain.

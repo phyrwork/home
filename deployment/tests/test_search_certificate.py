@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files/custom_compo
 try:
     from planners import (EVParameters, EVState, Efficiency, GridChargingWindow, Interval, Price,
                           ScheduleInterval, SimulationState, Simulator)
-    from planners.certificate import certified_relaxation_bound
+    from planners.heuristic.certificate import certified_relaxation_bound
 finally:
     sys.path.pop(0)
 
@@ -43,7 +43,7 @@ def test_bound_covers_segmented_signed_replays(below_floor: bool, ev_enabled: bo
     simulator = Simulator(params)
     bound = certified_relaxation_bound(req)
     assert bound is not None
-    for modes in product(((None, None), (power("0"), None), (power("3"), energy("9")), (power("-4"), energy("1"))), repeat=4):
+    for modes in product(((None, None), (power("4"), energy("9")), (power("-4"), energy("1"))), repeat=4):
         state = SimulationState(START, stored, req.ev_state.battery_energy if ev_enabled else None, None)
         cost = Fraction(0)
         for end, mode in zip(endpoints[1:], modes):
@@ -83,6 +83,6 @@ def test_slab_eligibility_matches_exact_ev_transfer_when_metered_energy_underflo
     initial = SimulationState(START, req.state.battery_energy.value, energy("0"), None)
     with localcontext() as ctx:
         ctx.prec, ctx.Emin, ctx.Emax = 28, -24, 50
-        first = next(Simulator(params).transitions(initial, ScheduleInterval(params.horizon, power("0"))))
+        first = next(Simulator(params).transitions(initial, ScheduleInterval(params.horizon, None)))
         assert first.ev_consumption == 0 and first.end.ev_energy_remainder > 0
         assert _slabs(req, initial)[0].modes[-1].power == params.battery_parameters.maximum_charge_power

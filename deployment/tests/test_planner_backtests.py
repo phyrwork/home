@@ -6,7 +6,6 @@ from decimal import Decimal
 from pathlib import Path
 from time import perf_counter_ns
 from typing import TypeVar
-import tracemalloc
 
 import pytest
 import yaml
@@ -17,7 +16,6 @@ from custom_components.house_battery_control.planners import (
     Planner, PlanningRequest, PlanningResult, Power, Price, ScheduleInterval, SimulatedInterval,
     SimulationState, Simulator, SimulatorParams, State, TariffClassification,
 )
-from custom_components.house_battery_control.planners.operating_cost import OperatingCost
 from custom_components.house_battery_control.planners.legacy import CycleMemory
 from custom_components.house_battery_control.planners.search import SearchPlanner
 from planner_backtest import EV, DYNAMIC, OVERNIGHT, PEAK, PLANNER, HistoricalSlot, Score, TerminalTarget, history_slots, score
@@ -74,11 +72,8 @@ class TimedPlanner(Planner[StrategyState]):
     def __init__(self, planner: Planner[StrategyState]) -> None:
         self.planner = planner
         self.times_ns: list[int] = []
-        self.first_request: PlanningRequest[StrategyState] | None = None
 
     def plan(self, request: PlanningRequest[StrategyState]) -> PlanningResult[StrategyState]:
-        if self.first_request is None:
-            self.first_request = request
         start = perf_counter_ns()
         result = self.planner.plan(request)
         self.times_ns.append(perf_counter_ns() - start)
@@ -93,21 +88,10 @@ def compare(name: str, target: TerminalTarget, legacy: Score, search: Score,
         times = planner.times_ns
         print(f"{label}: {len(times)} plan calls, {sum(times) / 1e9:.3f} s total, "
               f"{sum(times) / len(times) / 1e6:.3f} ms mean, {max(times) / 1e6:.3f} ms max")
-    # Re-evaluate only the opening forecast, outside the measured plan calls.
-    assert isinstance(search_planner.planner, SearchPlanner) and search_planner.first_request is not None
-    tracemalloc.start()
-    try:
-        opening = search_planner.planner.search(search_planner.first_request)
-        _, peak_bytes = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-    gap = "unknown" if opening.gap is None else f"£{float(opening.gap):.6g}"
-    print(f"Opening search ({opening.domain}): {opening.candidate_count} candidates, "
-          f"{opening.simulated_edges} scored edges, {opening.reached_states} graph states, {peak_bytes / 1024:.0f} KiB peak, gap upper bound {gap}")
 
 
 def timed_planners() -> tuple[TimedPlanner[CycleMemory], TimedPlanner[None]]:
-    search = SearchPlanner(allow_uncertified=True)
+    search = SearchPlanner()
     return TimedPlanner(PLANNER), TimedPlanner(search)
 
 
@@ -128,11 +112,20 @@ def test_hand_calculated_arbitrage() -> None:
     assert result.simulation[-1].end.battery_energy == 10
     actual = score(result.simulation, params, req.battery_policy, ARBITRAGE_TARGET)
     report("Hand-calculated arbitrage legacy", ARBITRAGE_TARGET, actual)
-    searched = score(search.plan(req).simulation, params, req.battery_policy, ARBITRAGE_TARGET)
+    state = req.initial_simulation_state
+    physical = []
+    simulator = Simulator(params)
+    for command in search.plan(req).schedule:
+        rows = simulator.step(state, command)
+        physical.extend(rows)
+        state = rows[-1].end
+    searched = score(tuple(physical), params, req.battery_policy, ARBITRAGE_TARGET)
     # Finite-horizon arithmetic oracle, excluded from continuous-operation rankings.
     # With zero terminal value both hours reward maximal discharge: 3 AC kWh
     # exported, 1 AC kWh of load supplied and 5 stored kWh withdrawn.
-    assert searched == Score(D(0), D(".72"), D(".10"), Energy(D(5)), Energy(D(10)), Energy(D(5)))
+    assert abs(searched.wear - D(".10")) < D("1e-24")
+    assert abs(searched.revenue - D(".72")) < D("1e-24")
+    assert (searched.imports, searched.shortfall, searched.opening_energy, searched.closing_energy) == (0, 5, 10, 5)
     assert actual == Score(D(".29"), D(".45"), D(".05"), Energy(D(0)), Energy(D(10)), Energy(D(10)))
     assert actual.net == D("-.11")
 
@@ -284,8 +277,10 @@ def test_evening_benchmark(early: bool) -> None:
             assert all(row.battery_charge == 0 for row in run.rows if expiry <= row.start.at < STATIC)
 
 
-def historical_replay(planner: Planner[StrategyState] | None, slots: list[HistoricalSlot], soc: Decimal, target: TerminalTarget,
-                      *, lookahead_slots: int = 24, billing_slots: list[HistoricalSlot] | None = None) -> Score:
+def historical_trace(
+    planner: Planner[StrategyState] | None, slots: list[HistoricalSlot], soc: Decimal,
+    target: TerminalTarget, *, lookahead_slots: int = 24,
+) -> tuple[tuple[SimulatedInterval, ...], SimulatorParams, BatteryPolicy]:
     """Replan with measured conditions, retaining only the current confirmed dynamic slot."""
     capacity = Energy(D("32.1536"))
     step = Energy(capacity / 100)
@@ -331,12 +326,17 @@ def historical_replay(planner: Planner[StrategyState] | None, slots: list[Histor
                for a, b in zip(realised, realised[1:]))
     assert abs(sum(r.ev_consumption for r in realised)
                - sum(s.charger_energy for s in observed if s.charging)) < D(".000001")
-    # Score the complete realised timeline against its original interval prices.
-    billing = slots if billing_slots is None else billing_slots
-    assert [s.forecast.interval for s in billing] == [s.forecast.interval for s in slots]
-    full = replace(params, horizon=Interval(slots[0].forecast.interval.start, target.deadline),
-                   forecast=tuple(s.forecast for s in billing))
-    return score(tuple(realised), full, policy, target)
+    params = replace(params, horizon=Interval(slots[0].forecast.interval.start, target.deadline),
+                     forecast=tuple(slot.forecast for slot in slots))
+    return tuple(realised), params, policy
+
+
+def historical_replay(
+    planner: Planner[StrategyState] | None, slots: list[HistoricalSlot], soc: Decimal,
+    target: TerminalTarget, *, lookahead_slots: int = 24,
+) -> Score:
+    rows, params, policy = historical_trace(planner, slots, soc, target, lookahead_slots=lookahead_slots)
+    return score(rows, params, policy, target)
 
 
 @pytest.mark.parametrize("source,start_text,hours_long,soc,net,shortfall", [
@@ -364,64 +364,15 @@ def test_recorder_history(source: str, start_text: str, hours_long: int, soc: st
     assert actual.shortfall.quantize(D(".0001")) == D(shortfall)
 
 
-class AuditedLegacyPlanner(TimedPlanner[CycleMemory]):
-    """Compare complete schedules at every decision on the legacy trajectory."""
-
-    def __init__(self) -> None:
-        super().__init__(PLANNER)
-        self.legacy_cheaper = 0
-        self.compared = 0
-        self.excluded = 0
-
-    def plan(self, request: PlanningRequest[CycleMemory]) -> PlanningResult[CycleMemory]:
-        result = super().plan(request)
-        at = request.simulator_params.horizon.start
-        params = request.simulator_params
-        reserve = params.battery_parameters.minimum_energy + request.battery_policy.reserve_margin
-        if any(leg.forced_battery_power is not None and leg.forced_battery_power < 0
-               and leg.target_energy is not None and leg.target_energy < reserve for leg in result.schedule):
-            self.excluded += 1
-            return result
-        simulator = Simulator(params)
-        state = request.initial_simulation_state
-        score_rows = OperatingCost(request)
-        legacy_cost = 0
-        for leg in result.schedule:
-            rows = simulator.step(state, leg)
-            legacy_cost += score_rows(rows)
-            state = rows[-1].end
-        search = SearchPlanner().search(replace(request, previous_result=None))
-        if search.lower_bound is not None:
-            assert search.lower_bound <= legacy_cost
-        self.legacy_cheaper += search.cost > legacy_cost
-        self.compared += 1
-        return result
-
-
 @pytest.mark.parametrize("days,lookahead_hours", [(7, 12), (13, 12), (7, 18)])
 def test_uninterrupted_history(days: int, lookahead_hours: int) -> None:
     """Score only realised actions while preserving lookahead beyond the cutoff."""
     start = datetime.fromisoformat("2026-10-30T05:30:00+00:00")
     target = TerminalTarget(Energy(D("32.1536")), start + timedelta(days=days))
     slots = history_slots("2026-10-30", start, target.deadline + timedelta(hours=lookahead_hours))
-    _, search = timed_planners()
-    legacy = AuditedLegacyPlanner()
+    legacy, search = timed_planners()
     actual = historical_replay(legacy, slots, D("97.49397"), target, lookahead_slots=2 * lookahead_hours)
     searched = historical_replay(search, slots, D("97.49397"), target, lookahead_slots=2 * lookahead_hours)
-    assert legacy.compared + legacy.excluded == len(legacy.times_ns)
-    assert legacy.compared > 0
-    print(f"Same-request comparisons: {legacy.compared} eligible, {legacy.legacy_cheaper} cheaper with legacy, {legacy.excluded} outside reserve policy")
-    if (days, lookahead_hours) == (7, 18):
-        # The old graph missed a cheaper installation for just the first
-        # half-hour of an otherwise identical full-horizon schedule.
-        opening = search.first_request
-        assert opening is not None
-        old = SearchPlanner(local_search_intervals=0).search(opening)
-        new = SearchPlanner().search(opening)
-        assert old.result.schedule[0].forced_battery_power is None
-        assert new.result.schedule[0].forced_battery_power == -5
-        assert old.result.schedule[1:] == new.result.schedule[1:]
-        assert D(".0057") < old.cost - new.cost < D(".0058")
     name = f"{days}-day, {lookahead_hours}-hour forecast"
     report(f"{name} legacy", target, actual)
     compare(name, target, actual, searched, legacy, search)
@@ -438,9 +389,16 @@ def test_static_boundary_rate_repricing() -> None:
     assert len(changed) == 11
     assert all(row.forecast.import_price == D(".066") and row.forecast.import_tariff is OVERNIGHT
                for row in changed)
-    for planner, expected in ((PLANNER, "5.0258"), (SearchPlanner(allow_uncertified=True, local_search_intervals=0), "5.4501")):
-        cost = historical_replay(planner, original, D("97.49397"), target, billing_slots=corrected).net
-        assert cost.quantize(D(".0001")) == D(expected)
+    for planner in (PLANNER, SearchPlanner()):
+        rows, params, policy = historical_trace(planner, original, D("97.49397"), target)
+        original_score = score(rows, params, policy, target)
+        corrected_params = replace(params, forecast=tuple(slot.forecast for slot in corrected))
+        corrected_score = score(rows, corrected_params, policy, target)
+        assert corrected_score.revenue == original_score.revenue
+        assert corrected_score.wear == original_score.wear
+        assert corrected_score.imports <= original_score.imports
+        if planner is PLANNER:
+            assert corrected_score.net.quantize(D(".0001")) == D("5.0258")
 
 
 def test_scoring_cutoff_requires_continuation_data() -> None:

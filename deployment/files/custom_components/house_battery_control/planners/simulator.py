@@ -171,6 +171,9 @@ class Simulator:
             if targets.at_most(target) != target:
                 raise ValueError("target_energy is not installable for this direction")
 
+        if requested not in battery.installable_powers:
+            raise ValueError("forced power must equal the equipment maximum for its direction")
+
         boundaries = {interval.start, interval.end}
         sources = (
             *params.ev_charging_intervals,

@@ -140,7 +140,7 @@ def test_ev_information(visit: Visit) -> None:
     history = [slot.forecast for slot in history_slots("2026-10-30", START, END + timedelta(hours=12))]
     physical = []
     for model in EVChargeLimit:
-        for name, planner in (("legacy", PLANNER), ("search", SearchPlanner(allow_uncertified=True))):
+        for name, planner in (("legacy", PLANNER), ("search", SearchPlanner())):
             value, count, ev_ac = run(planner, model, visit, history)
             physical.append((count, ev_ac.quantize(D(".000001"))))
             print(f"EV {visit.hour}h {visit.soc}% {model.value} {name} net={value.net:.4f} "

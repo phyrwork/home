@@ -19,7 +19,7 @@ from fractions import Fraction
 from typing import TYPE_CHECKING, Iterator, Literal
 
 from custom_components.house_battery_control.planners import (
-    Energy, EVChargeLimit, EVState, ForecastInterval, GridChargingWindow, Interval, Observation,
+    HeuristicPlanner, Energy, EVChargeLimit, EVState, ForecastInterval, GridChargingWindow, Interval, Observation,
     PlanningRequest, Price, Schedule, ScheduleInterval, SimulationState, Simulator, SimulatorParams, State,
 )
 from custom_components.house_battery_control.planners.search import SearchPlanner
@@ -157,7 +157,7 @@ def planning_inputs(history: History, now: datetime, scheme: Scheme):
     return replace(params, forecast=tuple(priced), grid_charging_windows=tuple(windows)), ev
 
 
-def applied_controls(schedule: Schedule, now: datetime, external: datetime) -> Iterator[ScheduleInterval]:
+def applied_controls(schedule: Schedule, now: datetime, external: datetime, *, external_events_only: bool = False) -> Iterator[ScheduleInterval]:
     """Execute scheduled changes exactly while coalescing sub-minute internal wakeups.
 
     Meter bins and publication events always trigger an immediate replan.
@@ -165,7 +165,7 @@ def applied_controls(schedule: Schedule, now: datetime, external: datetime) -> I
     replanning clock. Keeping such actions avoids rounding away a short
     command or stretching it until the next observation.
     """
-    wakeup = min(external, max(now + INTERNAL_WAKEUP, schedule[0].interval.end))
+    wakeup = external if external_events_only else min(external, max(now + INTERNAL_WAKEUP, schedule[0].interval.end))
     for control in schedule:
         start, end = control.interval.start, min(control.interval.end, wakeup)
         if start >= end:
@@ -175,7 +175,9 @@ def applied_controls(schedule: Schedule, now: datetime, external: datetime) -> I
             break
 
 
-def run(history: History, start: datetime, end: datetime, scheme: Scheme) -> ReplayResult:
+def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
+        planner: Literal["legacy"] | SearchPlanner | HeuristicPlanner | None = None,
+        external_events_only: bool = False) -> ReplayResult:
     """Score first controls through a contiguous window using a common settlement trace."""
     if scheme not in ("legacy", "assumed_ev_soc", "infinite_ev"):
         raise ValueError(f"unknown scheme {scheme}")
@@ -187,7 +189,9 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme) -> Rep
             raise ValueError(f"missing scored or lookahead bin at {check.isoformat()}")
         check += BIN
 
-    search = None if scheme == "legacy" else SearchPlanner()
+    if planner is None:
+        planner = "legacy" if scheme == "legacy" else SearchPlanner()
+    search = None if planner == "legacy" else planner
     certificates = Certificates() if search is not None else None
     opening = history.rows[start].opening
     state = SimulationState(start, Energy(opening), None, None)
@@ -227,7 +231,7 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme) -> Rep
                                   Price(row.buy), Price(row.sell), PEAK)
         windows = (GridChargingWindow(interval, True),) if is_static(at) or history.authorized(now) else ()
         simulator = Simulator(SimulatorParams(interval, HOUSE, (actual,), windows, None, CHARGER, ()))
-        for command in applied_controls(previous.schedule, now, external):
+        for command in applied_controls(previous.schedule, now, external, external_events_only=external_events_only):
             installed = command.forced_battery_power
             controls.append((command.interval.start, command.interval.end, installed, command.target_energy))
             for step in simulator.transitions(state, command):

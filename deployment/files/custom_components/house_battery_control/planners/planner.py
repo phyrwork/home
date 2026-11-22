@@ -21,7 +21,10 @@ class Planner(Protocol[PlanningStateT]):
             request: State, forecasts, constraints and battery policy.
 
         Returns:
-            A schedule and simulation covering the requested horizon.
+            A schedule and simulation covering the requested horizon. Each
+            command uses one of the battery's installable powers: unforced,
+            maximum charge to an installable ceiling, or maximum discharge
+            to an installable floor.
 
         Raises:
             PlanningError: An expected failure prevents producing a result.
