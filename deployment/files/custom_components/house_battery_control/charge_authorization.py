@@ -41,6 +41,11 @@ class ChargeAuthorization:
 
     def authorized_until(self, start: datetime) -> datetime | None:
         """End of contiguous permission containing start, including adjacency."""
+        coverage = self.authorized_interval(start)
+        return coverage[1] if coverage is not None else None
+
+    def authorized_interval(self, start: datetime) -> tuple[datetime, datetime] | None:
+        """Return the contiguous static or qualified UTC interval containing the instant."""
         start = instant(start)
         day = start.astimezone(LONDON).date()
         intervals = []
@@ -53,11 +58,13 @@ class ChargeAuthorization:
         q = self.qualified
         if q is not None and q.start <= instant(self.now) < q.end:
             intervals.append((q.start, q.end))
-        cursor = start
+        coverage: list[tuple[datetime, datetime]] = []
         for left, right in sorted(intervals):
-            if left <= cursor < right:
-                cursor = right
-        return cursor if cursor > start else None
+            if coverage and left <= coverage[-1][1]:
+                coverage[-1] = (coverage[-1][0], max(coverage[-1][1], right))
+            else:
+                coverage.append((left, right))
+        return next((period for period in coverage if period[0] <= start < period[1]), None)
 
     def charge_is_authorized(self, start: datetime, end: datetime) -> bool:
         start, end = instant(start), instant(end)

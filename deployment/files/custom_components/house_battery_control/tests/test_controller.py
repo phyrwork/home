@@ -14,7 +14,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.house_battery_control import config as integration_config
 from custom_components.house_battery_control.charge_authorization import ChargeAuthorization, QualifiedHalfHour, settlement_start
-from custom_components.house_battery_control.controller import (
+from custom_components.house_battery_control.tests.legacy_controller import (
     BACKSTOP_INTERVAL,
     Controller,
     SHUTDOWN_TIMEOUT,
@@ -35,7 +35,7 @@ from custom_components.house_battery_control.model import (
     StrategyAction,
 )
 from custom_components.house_battery_control.planner import CheapClassification, Plan
-from custom_components.house_battery_control.solis import (
+from custom_components.house_battery_control.inverters.solis.controls import (
     SlotKey,
     SolisState,
     WriteOutcome,
@@ -184,11 +184,11 @@ async def test_bonus_heartbeat_does_not_manufacture_stop_debt(
 
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(enabled=key, time_state="12:00-12:15", target_state="100"),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=heartbeat),
         ),
         patch.object(Controller, "_now", return_value=heartbeat_at),
@@ -321,11 +321,11 @@ async def test_dynamic_reserve_does_not_raise_load_following_floor(
     )
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=reserve_follow),
         ),
     ):
@@ -357,11 +357,11 @@ async def test_dirty_worker_coalesces_event_during_write_without_losing_it(
     controller._schedule_wakeup = MagicMock()
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(side_effect=(plan(), plan())),
         ) as build,
     ):
@@ -406,11 +406,11 @@ async def test_start_retries_at_generation_offsets_then_each_minute_while_author
         patch.object(Controller, "_now", side_effect=lambda: NOW + timedelta(seconds=clock[0])),
         patch.object(Controller, "_monotonic", side_effect=lambda: clock[0]),
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=stable_standard),
         ),
     ):
@@ -643,7 +643,7 @@ async def test_later_on_drift_recreates_previously_proved_stop_debt(
     current = observation(enabled=key)
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             side_effect=(
                 current,
                 observation(enabled=key, enabled_state="off"),
@@ -651,7 +651,7 @@ async def test_later_on_drift_recreates_previously_proved_stop_debt(
             ),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=plan()),
         ),
     ):
@@ -672,14 +672,14 @@ async def test_minimum_soc_discharge_stops_before_unavailable_planning(
     build = AsyncMock(return_value=plan(issue="tariff unavailable"))
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(
                 soc="10",
                 enabled=key,
                 target_state="unavailable",
             ),
         ),
-        patch("custom_components.house_battery_control.controller.build_plan", build),
+        patch("custom_components.house_battery_control.tests.legacy_controller.build_plan", build),
     ):
         await controller._reconcile()
 
@@ -700,8 +700,8 @@ async def test_target_complete_or_owned_expiry_creates_stop_before_planning(
         controller._owned_expiry[key] = NOW - timedelta(seconds=1)
     build = AsyncMock(return_value=plan())
     with (
-        patch("custom_components.house_battery_control.controller.read_state", return_value=current),
-        patch("custom_components.house_battery_control.controller.build_plan", build),
+        patch("custom_components.house_battery_control.tests.legacy_controller.read_state", return_value=current),
+        patch("custom_components.house_battery_control.tests.legacy_controller.build_plan", build),
     ):
         await controller._reconcile()
     solis.stop.assert_awaited_once()
@@ -780,11 +780,11 @@ async def test_expired_bonus_lease_stops_then_renews_only_after_off_proof(
     solis.next_start_change.side_effect = (change, None)
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             side_effect=(active, off, off),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=bonus_plan),
         ),
         patch.object(Controller, "_now", return_value=NOW),
@@ -841,11 +841,11 @@ async def test_fresh_controller_reconstructs_ephemeral_bonus_lease_and_expires_i
     hass.states.async_set("binary_sensor.dispatch", "on")
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=current,
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=bonus_plan),
         ),
         patch.object(Controller, "_now", return_value=NOW),
@@ -858,7 +858,7 @@ async def test_fresh_controller_reconstructs_ephemeral_bonus_lease_and_expires_i
 
     controller._owned_expiry[key] = NOW - timedelta(seconds=1)
     with patch(
-        "custom_components.house_battery_control.controller.read_state",
+        "custom_components.house_battery_control.tests.legacy_controller.read_state",
         return_value=current,
     ):
         await controller._reconcile()
@@ -882,11 +882,11 @@ async def test_withdrawn_bonus_rate_stops_charge_even_while_dispatch_is_on(
     controller._bonus_lease_fingerprint = ("previously-authorized-bonus-rate",)
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(enabled=key),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=replace(plan(), current_cheap_window=None, intent=None)),
         ),
         patch.object(Controller, "_now", return_value=NOW),
@@ -905,9 +905,9 @@ async def test_plan_issue_preserves_cycle_and_makes_no_start_call(
     controller._cycle_state = CycleState.CYCLE_DISCHARGING
     controller._cycle_deadline = deadline
     with (
-        patch("custom_components.house_battery_control.controller.read_state", return_value=observation()),
+        patch("custom_components.house_battery_control.tests.legacy_controller.read_state", return_value=observation()),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=plan(issue="tariff unavailable", state=CycleState.CYCLE_DISCHARGING, deadline=deadline)),
         ),
     ):
@@ -927,9 +927,9 @@ async def test_conflicting_direction_is_stopped_before_start(
     key = SlotKey(1, SlotDirection.CHARGE)
     solis.conflicting_enabled_keys.return_value = (key,)
     with (
-        patch("custom_components.house_battery_control.controller.read_state", return_value=observation(enabled=key)),
+        patch("custom_components.house_battery_control.tests.legacy_controller.read_state", return_value=observation(enabled=key)),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=plan()),
         ),
     ):
@@ -971,7 +971,7 @@ async def test_cycle_phase_changes_only_after_the_rolled_schedule_matches(
 
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(
                 enabled=discharge,
                 target_state="10",
@@ -979,7 +979,7 @@ async def test_cycle_phase_changes_only_after_the_rolled_schedule_matches(
             ),
         ),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=recharge_plan),
         ),
     ):
@@ -1039,9 +1039,9 @@ async def test_prolonged_planning_degradation_recovers_without_fail_safe(
     with (
         patch.object(Controller, "_now", side_effect=lambda: NOW + timedelta(seconds=clock[0])),
         patch.object(Controller, "_monotonic", side_effect=lambda: clock[0]),
-        patch("custom_components.house_battery_control.controller.read_state", return_value=observation()),
+        patch("custom_components.house_battery_control.tests.legacy_controller.read_state", return_value=observation()),
         patch(
-            "custom_components.house_battery_control.controller.build_plan",
+            "custom_components.house_battery_control.tests.legacy_controller.build_plan",
             AsyncMock(return_value=issue),
         ) as build,
     ):
@@ -1052,7 +1052,7 @@ async def test_prolonged_planning_degradation_recovers_without_fail_safe(
         build.side_effect = None
         build.return_value = plan()
         with patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             return_value=observation(),
         ):
             await controller._reconcile()
@@ -1109,7 +1109,7 @@ async def test_exact_boundary_precedes_one_minute_backstop(hass: HomeAssistant) 
     with (
         patch.object(Controller, "_now", return_value=NOW),
         patch(
-            "custom_components.house_battery_control.controller.async_track_point_in_utc_time",
+            "custom_components.house_battery_control.tests.legacy_controller.async_track_point_in_utc_time",
             return_value=remove,
         ) as track,
     ):
@@ -1130,7 +1130,7 @@ async def test_retry_deadline_precedes_boundary_and_backstop(hass: HomeAssistant
         patch.object(Controller, "_now", return_value=NOW),
         patch.object(Controller, "_monotonic", return_value=0.0),
         patch(
-            "custom_components.house_battery_control.controller.async_track_point_in_utc_time",
+            "custom_components.house_battery_control.tests.legacy_controller.async_track_point_in_utc_time",
             return_value=remove,
         ) as track,
     ):
@@ -1143,9 +1143,9 @@ async def test_shutdown_stops_observed_slots_without_policy_writes(hass: HomeAss
     solis = adapter(controller)
     key = SlotKey(2, SlotDirection.DISCHARGE)
     with (
-        patch("custom_components.house_battery_control.controller.read_state",
+        patch("custom_components.house_battery_control.tests.legacy_controller.read_state",
               side_effect=(observation(enabled=key), observation())),
-        patch("custom_components.house_battery_control.controller.asyncio.sleep", AsyncMock()),
+        patch("custom_components.house_battery_control.tests.legacy_controller.asyncio.sleep", AsyncMock()),
     ):
         await controller._shutdown_controls()
     solis.stop.assert_awaited_once()
@@ -1164,10 +1164,10 @@ async def test_shutdown_rereads_unknown_without_speculative_write(
     all_off = observation(mode="Self-Use")
     with (
         patch(
-            "custom_components.house_battery_control.controller.read_state",
+            "custom_components.house_battery_control.tests.legacy_controller.read_state",
             side_effect=(unknown, unknown, all_off),
         ),
-        patch("custom_components.house_battery_control.controller.asyncio.sleep", AsyncMock()),
+        patch("custom_components.house_battery_control.tests.legacy_controller.asyncio.sleep", AsyncMock()),
     ):
         await controller._shutdown_controls()
 

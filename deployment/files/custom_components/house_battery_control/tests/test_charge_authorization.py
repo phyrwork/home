@@ -10,9 +10,9 @@ import pytest
 from custom_components.house_battery_control.charge_authorization import (
     ChargeAuthorization, ChargeGuard, QualifiedHalfHour, settlement_start,
 )
-from custom_components.house_battery_control.controller import Controller
+from custom_components.house_battery_control.tests.legacy_controller import Controller
 from custom_components.house_battery_control.model import SlotDirection, StrategyAction
-from custom_components.house_battery_control.solis import NativeSchedule, SlotKey
+from custom_components.house_battery_control.inverters.solis.controls import NativeSchedule, SlotKey
 from custom_components.house_battery_control.tests.test_controller import (
     adapter, config, observation, plan,
 )
@@ -167,8 +167,8 @@ async def test_unqualified_native_charge_stops_before_forecast_or_stale_soc_hand
     key = SlotKey(1, SlotDirection.CHARGE)
     observed = replace(observation(enabled=key, target_state="100", time_state="20:30-20:45"), telemetry=None)
     with patch.object(Controller, "_now", return_value=now), patch(
-        "custom_components.house_battery_control.controller.read_state", return_value=observed
-    ), patch("custom_components.house_battery_control.controller.build_plan", AsyncMock()) as build:
+        "custom_components.house_battery_control.tests.legacy_controller.read_state", return_value=observed
+    ), patch("custom_components.house_battery_control.tests.legacy_controller.build_plan", AsyncMock()) as build:
         await controller._reconcile()
     writer.stop.assert_awaited_once()
     build.assert_not_awaited()
@@ -230,8 +230,8 @@ async def test_retained_cycle_recharge_cannot_bypass_guard(hass):
     original = observation()
     controller._planning_state = original
     with patch.object(Controller, "_now", return_value=now), patch(
-        "custom_components.house_battery_control.controller.read_state", return_value=replace(original, telemetry=None)
-    ), patch("custom_components.house_battery_control.controller.build_plan", AsyncMock(return_value=bad)):
+        "custom_components.house_battery_control.tests.legacy_controller.read_state", return_value=replace(original, telemetry=None)
+    ), patch("custom_components.house_battery_control.tests.legacy_controller.build_plan", AsyncMock(return_value=bad)):
         await controller._reconcile()
     assert controller._last_plan.intent is None
     assert writer.next_start_change.call_args.args[1] is None

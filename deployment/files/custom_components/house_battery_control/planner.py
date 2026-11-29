@@ -7,10 +7,11 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from math import gcd, lcm
 from typing import Any, Mapping, Sequence
 
+from .inverters.solis.targets import common_soc_range
 from .charge_authorization import ChargeAuthorization
+from .planners.legacy import CyclePhase, CycleProgress, cycle_candidates
 from .model import (
     CycleState,
     FULL_SOC_PERCENT,
@@ -740,6 +741,48 @@ def evaluate_trusted_import_rates(
     return result
 
 
+def export_coverage(export_rates: Sequence[ExportRateInterval], start: datetime, end: datetime,
+                    now: datetime, export_source: RateSourceObservation | None) -> tuple[CoverageStatus, tuple[str, ...]]:
+    """Validate published export rates, provenance and coverage of the requested horizon."""
+    if not isinstance(export_rates, Sequence) or isinstance(export_rates, (str, bytes)):
+        return (CoverageStatus.INVALID, ("export rates must be a sequence",))
+    export_validation_issue = _validate_export_interval_sequence(export_rates)
+    if export_validation_issue:
+        return (CoverageStatus.INVALID, (export_validation_issue,))
+
+    export_freshness = _fresh(export_source, now, OCTOPUS_EXPORT_SOURCE_MAX_AGE, "export rate source")
+    if export_freshness:
+        return (CoverageStatus.UNAVAILABLE, (export_freshness,))
+
+    assert export_source is not None
+    provenance_issues: list[str] = []
+    if any(item.retrieval_source_entity_id != export_source.source for item in export_rates):
+        provenance_issues.append("export retrieval source does not match observation")
+    if any(item.retrieved_at != export_source.retrieved_at for item in export_rates):
+        provenance_issues.append("export retrieval timestamp does not match observation")
+    if provenance_issues:
+        return (CoverageStatus.INVALID, tuple(provenance_issues))
+
+    future_limit = now + MAXIMUM_SOURCE_FUTURE_SKEW
+    future_issues: list[str] = []
+    if any(item.source_revision_at > future_limit for item in export_rates):
+        future_issues.append("export rate source revision is in the future")
+    if any(item.retrieved_at > future_limit for item in export_rates):
+        future_issues.append("export rate retrieval is in the future")
+    if any(now - item.retrieved_at > OCTOPUS_EXPORT_SOURCE_MAX_AGE for item in export_rates):
+        future_issues.append("export rate interval provenance is stale")
+    if future_issues:
+        return (CoverageStatus.UNAVAILABLE, tuple(future_issues))
+
+    export_covered, export_issue = _coverage(export_rates, start, end)
+    if not export_covered:
+        return (
+            _coverage_status(export_issue),
+            (export_issue or "export coverage unavailable",),
+        )
+    return CoverageStatus.COMPLETE, ()
+
+
 def evaluate_cheap_windows(
     *,
     import_rates: Sequence[AdjustedRateInterval],
@@ -784,42 +827,9 @@ def evaluate_cheap_windows(
             trusted_import.coverage_status,
             issues=trusted_import.issues,
         )
-    if not isinstance(export_rates, Sequence) or isinstance(export_rates, (str, bytes)):
-        return CheapWindowResult(CoverageStatus.INVALID, issues=("export rates must be a sequence",))
-    export_validation_issue = _validate_export_interval_sequence(export_rates)
-    if export_validation_issue:
-        return CheapWindowResult(CoverageStatus.INVALID, issues=(export_validation_issue,))
-
-    export_freshness = _fresh(export_source, now, OCTOPUS_EXPORT_SOURCE_MAX_AGE, "export rate source")
-    if export_freshness:
-        return CheapWindowResult(CoverageStatus.UNAVAILABLE, issues=(export_freshness,))
-
-    assert export_source is not None
-    provenance_issues: list[str] = []
-    if any(item.retrieval_source_entity_id != export_source.source for item in export_rates):
-        provenance_issues.append("export retrieval source does not match observation")
-    if any(item.retrieved_at != export_source.retrieved_at for item in export_rates):
-        provenance_issues.append("export retrieval timestamp does not match observation")
-    if provenance_issues:
-        return CheapWindowResult(CoverageStatus.INVALID, issues=tuple(provenance_issues))
-
-    future_limit = now + MAXIMUM_SOURCE_FUTURE_SKEW
-    future_issues: list[str] = []
-    if any(item.source_revision_at > future_limit for item in export_rates):
-        future_issues.append("export rate source revision is in the future")
-    if any(item.retrieved_at > future_limit for item in export_rates):
-        future_issues.append("export rate retrieval is in the future")
-    if any(now - item.retrieved_at > OCTOPUS_EXPORT_SOURCE_MAX_AGE for item in export_rates):
-        future_issues.append("export rate interval provenance is stale")
-    if future_issues:
-        return CheapWindowResult(CoverageStatus.UNAVAILABLE, issues=tuple(future_issues))
-
-    export_covered, export_issue = _coverage(export_rates, start, end)
-    if not export_covered:
-        return CheapWindowResult(
-            _coverage_status(export_issue),
-            issues=(export_issue or "export coverage unavailable",),
-        )
+    status, issues = export_coverage(export_rates, start, end, now, export_source)
+    if status is not CoverageStatus.COMPLETE:
+        return CheapWindowResult(status, issues=issues)
 
     diagnostics: list[CheapWindowComponent] = []
     candidates: list[CheapWindowComponent] = []
@@ -1402,74 +1412,26 @@ def _select(facts: _StrategyFacts) -> _Choice:
     # Continue a bounded full-SOC cycle while its recharge remains authorized.
     # Ordinary charge/export selection is stateless: permission can change
     # while either action is active. The controller confirms stops before starts.
-    if facts.cycle_state is CycleState.CYCLE_DISCHARGING:
-        deadline = facts.cycle_deadline
-        if cheap and deadline is not None and facts.cheap_window is not None:
-            phase_start = deadline - facts.cycle_duration
-            target = _effective_reserve(facts.reserve_soc_percent, facts.cycle_discharge)
-            if _instant(facts.now) < _instant(deadline) and facts.soc_percent > target:
-                schedule = _cycle_schedule(facts, CycleState.CYCLE_DISCHARGING, phase_start)
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_DISCHARGE,
-                        schedule,
-                        CycleState.CYCLE_DISCHARGING,
-                        deadline,
-                        gate,
-                    )
-            recharge_start = deadline
-            recharge_deadline = recharge_start + facts.cycle_duration
-            if _instant(facts.now) < _instant(recharge_deadline):
-                schedule = _cycle_schedule(
-                    facts,
-                    CycleState.CYCLE_RECHARGING,
-                    recharge_start,
-                    include_next=_cycle_after_recharge_fits(facts, recharge_start),
+    phases = {
+        CycleState.CYCLE_DISCHARGING: CyclePhase.DISCHARGING,
+        CycleState.CYCLE_RECHARGING: CyclePhase.RECHARGING,
+    }
+    if cheap and facts.cycle_deadline is not None and facts.cycle_state in phases:
+        progress = CycleProgress(phases[facts.cycle_state], facts.cycle_deadline)
+        target = _effective_reserve(facts.reserve_soc_percent, facts.cycle_discharge)
+        for candidate in cycle_candidates(progress, facts.now, facts.cycle_duration, facts.soc_percent > target):
+            start = candidate.ends_at - facts.cycle_duration
+            discharge = candidate.phase is CyclePhase.DISCHARGING
+            state = CycleState.CYCLE_DISCHARGING if discharge else CycleState.CYCLE_RECHARGING
+            schedule = _cycle_schedule(
+                facts, state, start, include_next=discharge or _cycle_after_recharge_fits(facts, start),
+            )
+            if schedule is not None:
+                return _Choice(
+                    StrategyAction.CYCLE_DISCHARGE if discharge else StrategyAction.CYCLE_RECHARGE,
+                    schedule, state, candidate.ends_at,
+                    facts.device_timestamp if discharge and candidate != progress else gate,
                 )
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_RECHARGE,
-                        schedule,
-                        CycleState.CYCLE_RECHARGING,
-                        recharge_deadline,
-                        gate,
-                    )
-
-    if facts.cycle_state is CycleState.CYCLE_RECHARGING:
-        deadline = facts.cycle_deadline
-        if cheap and deadline is not None and facts.cheap_window is not None:
-            phase_start = deadline - facts.cycle_duration
-            if _instant(facts.now) < _instant(deadline):
-                schedule = _cycle_schedule(
-                    facts,
-                    CycleState.CYCLE_RECHARGING,
-                    phase_start,
-                    include_next=_cycle_after_recharge_fits(facts, phase_start),
-                )
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_RECHARGE,
-                        schedule,
-                        CycleState.CYCLE_RECHARGING,
-                        deadline,
-                        gate,
-                    )
-            discharge_start = deadline
-            discharge_deadline = discharge_start + facts.cycle_duration
-            if _instant(facts.now) < _instant(discharge_deadline):
-                schedule = _cycle_schedule(
-                    facts,
-                    CycleState.CYCLE_DISCHARGING,
-                    discharge_start,
-                )
-                if schedule is not None:
-                    return _Choice(
-                        StrategyAction.CYCLE_DISCHARGE,
-                        schedule,
-                        CycleState.CYCLE_DISCHARGING,
-                        discharge_deadline,
-                        facts.device_timestamp,
-                    )
 
     if cheap and facts.cheap_charge is not None and facts.soc_percent < facts.cheap_charge.target_soc:
         return _Choice(
@@ -1828,74 +1790,8 @@ def _cycle_duration(state: Any) -> timedelta:
 
 def _common_quantize_target(requested: Decimal, capabilities: Sequence[Any]) -> Decimal:
     """Return the smallest common native SOC supported by every target."""
-
-    if not isinstance(requested, Decimal) or not requested.is_finite() or not capabilities:
-        raise ValueError("reserve target capabilities are unavailable")
-    decimals = [requested, Decimal(MINIMUM_SOC_PERCENT)]
-    for capability in capabilities:
-        values = (capability.minimum, capability.maximum, capability.step)
-        if any(not isinstance(value, Decimal) or not value.is_finite() for value in values):
-            raise ValueError("reserve target capability is invalid")
-        if capability.step <= 0 or capability.minimum > capability.maximum:
-            raise ValueError("reserve target capability is invalid")
-        decimals.extend(values)
-    scale = _decimal_scale(decimals)
-    lower = max(
-        _scale_decimal(requested, scale),
-        _scale_decimal(Decimal(MINIMUM_SOC_PERCENT), scale),
-        *(_scale_decimal(capability.minimum, scale) for capability in capabilities),
-    )
-    upper = min(_scale_decimal(capability.maximum, scale) for capability in capabilities)
-    if lower > upper:
-        raise ValueError("reserve target capabilities have no common representable SOC")
-
-    first = capabilities[0]
-    residue = _scale_decimal(first.minimum, scale) % _scale_decimal(first.step, scale)
-    modulus = _scale_decimal(first.step, scale)
-    for capability in capabilities[1:]:
-        residue, modulus = _merge_congruences(
-            residue,
-            modulus,
-            _scale_decimal(capability.minimum, scale),
-            _scale_decimal(capability.step, scale),
-        )
-    candidate = residue
-    if candidate < lower:
-        candidate += ((lower - candidate + modulus - 1) // modulus) * modulus
-    if candidate > upper or any(
-        (candidate - _scale_decimal(capability.minimum, scale))
-        % _scale_decimal(capability.step, scale)
-        != 0
-        for capability in capabilities
-    ):
-        raise ValueError("reserve target capabilities have no common representable SOC")
-    return Decimal(candidate) / Decimal(scale)
-
-
-def _decimal_scale(values: Sequence[Decimal]) -> int:
-    places = max(0, *(-value.as_tuple().exponent for value in values))
-    return 10 ** places
-
-
-def _scale_decimal(value: Decimal, scale: int) -> int:
-    return int(value * scale)
-
-
-def _merge_congruences(
-    residue: int,
-    modulus: int,
-    other_residue: int,
-    other_modulus: int,
-) -> tuple[int, int]:
-    common = gcd(modulus, other_modulus)
-    difference = other_residue - residue
-    if difference % common:
-        raise ValueError("reserve target capabilities have no common representable SOC")
-    left = modulus // common
-    right = other_modulus // common
-    offset = 0 if right == 1 else (difference // common * pow(left, -1, right)) % right
-    combined = lcm(modulus, other_modulus)
-    return (residue + modulus * offset) % combined, combined
+    minimum, _, _ = common_soc_range(requested, capabilities)
+    return minimum
 
 
 async def _forecast_intervals(
@@ -1905,14 +1801,13 @@ async def _forecast_intervals(
     end: datetime,
     rates: Sequence[AdjustedRateInterval],
 ) -> tuple[ReserveInputInterval, ...]:
-    from homeassistant.components.forecast_solar.energy import async_get_solar_forecast
     from homeassistant.util import dt as dt_util
 
     zone = dt_util.get_time_zone(hass.config.time_zone)
     if zone is None:
         raise ValueError("Home Assistant timezone is invalid")
     load_items = forecast_load(now=start, horizon_end=end, timezone=zone)
-    solar_items = _solar_intervals(await async_get_solar_forecast(hass, config.solar.config_entry_id))
+    solar_items = await solar_forecast(hass, config.solar.config_entry_id, start)
     boundaries = {start, end}
     for items in (load_items, solar_items, rates):
         for item in items:
@@ -1937,20 +1832,34 @@ async def _forecast_intervals(
     return tuple(result)
 
 
-def _solar_intervals(raw: Mapping[str, Any] | None) -> tuple[EnergyInterval, ...]:
-    if not raw or not isinstance(raw.get("wh_hours"), Mapping):
-        raise ValueError("Forecast.Solar response is unavailable")
+async def solar_forecast(hass: Any, entry_id: str, start: datetime) -> tuple[EnergyInterval, ...]:
+    """Read the configured array's cached, period-ending Forecast.Solar energy."""
+    entry = hass.config_entries.async_get_entry(entry_id)
+    coordinator = getattr(entry, "runtime_data", None)
+    if entry is None or entry.domain != "forecast_solar" or coordinator is None:
+        raise ValueError("Forecast.Solar coordinator is unavailable")
+    if not coordinator.last_update_success:
+        raise ValueError("Forecast.Solar update failed")
+    return _solar_intervals(coordinator.data.wh_period, start)
+
+
+def _solar_intervals(wh_period: Mapping[datetime, int | float], start: datetime) -> tuple[EnergyInterval, ...]:
+    """Place each Wh value between its preceding timestamp and its own endpoint."""
     periods = sorted(
-        (_parse_datetime(str(stamp), "solar forecast timestamp"), Decimal(str(value)))
-        for stamp, value in raw["wh_hours"].items()
+        (_instant(_aware(stamp, "solar forecast timestamp")), _decimal(wh, "solar forecast energy"))
+        for stamp, wh in wh_period.items()
     )
     if len(periods) < 2:
         raise ValueError("Forecast.Solar returned too few periods")
-    result: list[EnergyInterval] = []
-    for index, (start, wh) in enumerate(periods):
-        end = periods[index + 1][0] if index + 1 < len(periods) else start + (start - periods[index - 1][0])
-        result.append(EnergyInterval(TimeInterval(start, end), wh / Decimal(1000)))
-    return tuple(result)
+    if periods[-1][0] <= start:
+        raise ValueError("Forecast.Solar forecast expired before the planning horizon")
+    first_end, first_wh = periods[0]
+    if first_wh and first_end > start:
+        raise ValueError("Forecast.Solar first energy overlaps the horizon without a period start")
+    return tuple(
+        EnergyInterval(TimeInterval(start, end), wh / Decimal(1000))
+        for (start, _), (end, wh) in zip(periods, periods[1:])
+    )
 
 
 def _actual_battery_energy(config: Any, solis_state: Any) -> Decimal | None:

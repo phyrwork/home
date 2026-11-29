@@ -25,7 +25,6 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
     controller = Controller(hass, typed_config)
     hass.data[DOMAIN] = controller
-    await async_load_platform(hass, "sensor", DOMAIN, {}, config)
 
     listeners: list[Callable[[], None]] = []
 
@@ -52,12 +51,15 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     async def async_stop(_event: Event[dict[str, object]]) -> None:
         await _async_teardown(hass, controller)
 
+    hass.data[f"{DOMAIN}.listeners"] = listeners
     listen_once(EVENT_HOMEASSISTANT_STOP, async_stop)
+    await async_load_platform(hass, "sensor", DOMAIN, {}, config)
+    if hass.data.get(f"{DOMAIN}.listeners") is not listeners:
+        return True
     if hass.state is CoreState.running:
         await async_start()
     else:
         listen_once(EVENT_HOMEASSISTANT_STARTED, async_start)
-    hass.data[f"{DOMAIN}.listeners"] = listeners
     return True
 
 

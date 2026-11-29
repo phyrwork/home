@@ -16,7 +16,7 @@ from custom_components.house_battery_control.charge_authorization import ChargeG
 from custom_components.house_battery_control.tests import test_planner as fixture
 from custom_components.house_battery_control.tests.behavioral_replay import _reconcile, _update_telemetry
 from custom_components.house_battery_control.tests.test_solis import fixture as solis_fixture
-from custom_components.house_battery_control.solis import SolisAdapter
+from custom_components.house_battery_control.inverters.solis.controls import SolisAdapter
 from custom_components.house_battery_control.model import CycleState
 from zoneinfo import ZoneInfo
 

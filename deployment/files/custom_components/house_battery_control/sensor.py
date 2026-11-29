@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .config import DOMAIN
 from .controller import Controller
+from .planners.types import ScheduleInterval
 
 
 async def async_setup_platform(
@@ -88,6 +89,16 @@ class HealthSensor(_SnapshotSensor):
         return None if self.coordinator.data is None else self.coordinator.data.health.value
 
 
+def _interval(leg: ScheduleInterval) -> dict[str, str | float | None]:
+    """Serialize a planner or inverter interval for Home Assistant."""
+    return {
+        "start": leg.interval.start.isoformat(),
+        "end": leg.interval.end.isoformat(),
+        "forced_battery_power_kw": _float(leg.forced_battery_power),
+        "target_energy_kwh": _float(leg.target_energy),
+    }
+
+
 class ActionSensor(_SnapshotSensor):
     _attr_name = "House Battery Control Action"
     _attr_unique_id = f"{DOMAIN}_action"
@@ -102,10 +113,26 @@ class ActionSensor(_SnapshotSensor):
         data = self.coordinator.data
         if data is None:
             return None
+        plan = data.full_schedule
+        now = data.heartbeat_at
+        full = [dict(_interval(leg), charging_basis=leg.charging_basis) for leg in plan] if plan is not None else None
+        current = following = None
+        for index, leg in enumerate(plan or ()):
+            if leg.interval.start <= now < leg.interval.end:
+                current = full[index]
+            elif leg.interval.start > now:
+                following = full[index]
+                break
         return {
             **super().extra_state_attributes,
             "reason": data.reason,
-            "cycle_state": data.cycle_state.value,
+            "plan_generated_at": data.plan_generated_at.isoformat() if data.plan_generated_at else None,
+            "full_schedule": full,
+            "current_interval": current,
+            "next_interval": following,
+            "installed_schedule": ([_interval(leg) for leg in data.installed_schedule]
+                                   if data.installed_schedule is not None else None),
+            "cycle_state": data.cycle_state.value if data.cycle_state else None,
             "cycle_deadline": None if data.cycle_deadline is None else data.cycle_deadline.isoformat(),
             "charge_lease_deadline": None if data.charge_lease_deadline is None else data.charge_lease_deadline.isoformat(),
             **(data.charge_authorization or {}),

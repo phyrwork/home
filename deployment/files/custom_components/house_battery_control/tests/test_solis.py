@@ -17,7 +17,7 @@ from custom_components.house_battery_control import config as integration_config
 from custom_components.house_battery_control.model import (
     ControllerHealth, LogicalIntent, SlotDirection, SlotIntent, SlotOwner, StorageMode,
 )
-from custom_components.house_battery_control.solis import (
+from custom_components.house_battery_control.inverters.solis.controls import (
     MAXIMUM_TELEMETRY_AGE,
     BatteryPowerSign,
     SlotKey,
@@ -1022,7 +1022,7 @@ async def test_pinned_retry_can_finish_beyond_old_ten_second_cutoff_without_slee
         return await real_wait(tasks, timeout=0.1)
 
     with patch(
-        "custom_components.house_battery_control.solis.asyncio.wait",
+        "custom_components.house_battery_control.inverters.solis.controls.asyncio.wait",
         new=complete_within_outer_bound,
     ):
         result = await adapter.stop(

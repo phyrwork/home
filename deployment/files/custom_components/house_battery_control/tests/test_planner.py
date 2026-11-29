@@ -50,7 +50,7 @@ from custom_components.house_battery_control.planner import (
     _next_standard_cheap_start,
     _recover_standard_phase_start,
 )
-from custom_components.house_battery_control.solis import read_state
+from custom_components.house_battery_control.inverters.solis.controls import read_state
 from custom_components.house_battery_control.tests.test_solis import fixture as solis_fixture
 
 

@@ -29,7 +29,7 @@ from custom_components.house_battery_control.planner import (
     TimeInterval,
     build_plan,
 )
-from custom_components.house_battery_control.solis import (
+from custom_components.house_battery_control.inverters.solis.controls import (
     SlotKey,
     SolisAdapter,
     SolisChange,
