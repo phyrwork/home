@@ -9,9 +9,8 @@
       Scheduled bonus rates are not proof of qualifying EV charging in each
       half-hour; cover ordinary charging and full-SOC cycle recharge.
 
-- [ ] Fix/rewrite covers solar management (close/open). The reopen logic in
-      `deployment/files/automations/covers_solar_open.yaml` appears broken and
-      likely never selects covers to reopen.
+- [x] Simplify blinds solar shading to 80% closed with no automatic reopening;
+      remove solar position tracking and retain working/non-working-day schedules.
 
 - [x] Investigate why Ansible deployment runs are slow and optimize where possible.
 

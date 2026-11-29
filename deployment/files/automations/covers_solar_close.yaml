@@ -1,8 +1,8 @@
 - id: covers_solar_close
   alias: Close covers when solar output is high
   description: >
-    Close covers to when solar output is consistently high. Only close covers which are
-    not already closed more than the solar close position.
+    After solar generation exceeds 1500 W for five minutes, move blinds that
+    are more than 20% open to 20%.
 
   trigger:
     - platform: numeric_state
@@ -12,42 +12,17 @@
 
   action:
     - variables:
-        close_position: 20
-
-        # List of covers to close. Only select those that are not already closed more than
-        # the solar close position.
-        close_covers: >
+        close_covers: >-
           {{ expand('group.covers')
-             | selectattr('attributes.current_position', 'gt', close_position)
-             | map(attribute='entity_id')
-             | list
-          }}
-
-        # Read already closed covers
-        previous_closed: >
-          {{ states('input_text.covers_closed_by_solar') | from_json }}
-
-        # Read current positions of covers to be closed
-        extra_closed: >-
-          {% set R = {} %}
-          {% for cover in close_covers %}
-            {% set R = R | combine({ (cover): (state_attr(cover, 'current_position') | int) }) %}
-          {% endfor %}
-          {{ R }}
-
-        # Merge
-        updated_closed: >
-          {{ previous_closed | combine(extra_closed) }}
-
-    # Close the covers
+             | rejectattr('state', 'in', ['unknown', 'unavailable'])
+             | selectattr('attributes.current_position', 'defined')
+             | selectattr('attributes.current_position', 'number')
+             | selectattr('attributes.current_position', 'gt', 20)
+             | map(attribute='entity_id') | list }}
+    - condition: template
+      value_template: "{{ close_covers | length > 0 }}"
     - service: cover.set_cover_position
       target:
         entity_id: "{{ close_covers }}"
       data:
-        position: "{{ close_position }}"
-
-    # Write back updated closed covers
-    - service: input_text.set_value
-      data:
-        entity_id: input_text.covers_closed_by_solar
-        value: "{{ updated_closed | tojson }}"
+        position: 20
