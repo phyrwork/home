@@ -42,6 +42,8 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self.planner = RelaxationPlanner()
         self._planning_issue: str | None = None
         self._inverter_issue: str | None = None
+        self._confirmed_at: datetime | None = None
+        self._last_controls_read_at: datetime | None = None
         self._accepted: Schedule = ()
         self._guard = ChargeGuard(self._now())
         self._worker: asyncio.Task[None] | None = None
@@ -49,19 +51,19 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self._result: PlanningResult[None] | None = None
         self._reserve: Decimal | None = None
         self._eligible = 0.0
-        self._eligible_at: datetime | None = None
         self._wake_at: datetime | None = None
         self._generation = 0
         self._validate = False
         self._withdraw: str | None = None
         self._pending = False
-        self._installed = False
         self._dirty = False
         self._stopping = False
         self._source_listeners: list[CALLBACK_TYPE] = []
         self._timer: CALLBACK_TYPE | None = None
         self._dispatch_id: str | None = None
         self._unsubscribe_dispatch: CALLBACK_TYPE | None = None
+        self._solar_coordinator: DataUpdateCoordinator | None = None
+        self._unsubscribe_solar: CALLBACK_TYPE | None = None
 
     @staticmethod
     def _now() -> datetime:
@@ -84,10 +86,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                config.solis.capability.battery_max_charge_current_entity_id,
                config.solis.capability.battery_max_discharge_current_entity_id]
         self._source_listeners.append(async_track_state_change_event(self.hass, ids, self._changed))
-        entry = self.hass.config_entries.async_get_entry(config.solar.config_entry_id)
-        coordinator = getattr(entry, "runtime_data", None)
-        if coordinator is not None:
-            self._source_listeners.append(coordinator.async_add_listener(self.trigger))
+        await self.inverter.install(())
         self.trigger()
         if self._worker is not None:
             await asyncio.shield(self._worker)
@@ -132,20 +131,35 @@ class Controller(DataUpdateCoordinator[Snapshot]):
             self._worker = self.hass.async_create_task(self._run(), f"{DOMAIN} coordination", eager_start=False)
 
     @callback
-    def _inverter_report(self, verified_at: datetime | None, issue: str | None) -> None:
+    def _inverter_report(self, verified_at: datetime | None, issue: str | None,
+                         controls_reported_at: datetime | None) -> None:
         """Publish native readback separately from acceptance of a planner result."""
-        if self._stopping or self.data is None:
+        if self._stopping:
             return
+        self._confirmed_at = verified_at
+        self._last_controls_read_at = controls_reported_at or self._last_controls_read_at
         self._inverter_issue = issue
+        if self.data is None:
+            return
         problem = self._planning_issue or issue
         now = self._now()
         self.async_set_updated_data(replace(
             self.data, health=ControllerHealth.DEGRADED if problem else ControllerHealth.HEALTHY,
             last_error=problem, schedule_confirmed_at=verified_at,
-            last_controls_read_at=now, last_healthy_at=self.data.last_healthy_at if problem else now,
+            last_controls_read_at=self._last_controls_read_at, last_healthy_at=self.data.last_healthy_at if problem else now,
             degraded_since=(self.data.degraded_since or now) if problem else None,
             actuation_message=issue or "native slot configuration read back",
         ))
+
+    def _subscribe_solar(self) -> None:
+        entry = self.hass.config_entries.async_get_entry(self.config.solar.config_entry_id)
+        coordinator = getattr(entry, "runtime_data", None)
+        if coordinator is self._solar_coordinator:
+            return
+        if self._unsubscribe_solar:
+            self._unsubscribe_solar()
+        self._solar_coordinator = coordinator
+        self._unsubscribe_solar = coordinator.async_add_listener(self.trigger) if coordinator else None
 
     def _subscribe_dispatch(self) -> None:
         source = self.hass.states.get(self.config.tariff.import_rates_entity_id)
@@ -180,6 +194,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                         or observed.discharge_targets is None):
                     raise ValueError("fresh inverter energy, power limits and installable targets are required")
                 if validate or due:
+                    self._subscribe_solar()
                     self._subscribe_dispatch()
                     request = await planning_request(self.hass, self.config, observed, auth)
                     if due and not self._withdraw:
@@ -187,8 +202,10 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                             self._optimise(request, self._generation), f"{DOMAIN} planning", eager_start=False)
             except Exception as exc:
                 self._invalidate(exc)
-            await self._apply(observed)
-            self._schedule_wake()
+            try:
+                await self._apply(observed)
+            finally:
+                self._schedule_wake()
 
     def _invalidate(self, exc: Exception) -> None:
         self._generation += 1
@@ -199,9 +216,8 @@ class Controller(DataUpdateCoordinator[Snapshot]):
             _LOGGER.warning("Withdrawing battery schedule: %s", issue)
         self._planning_issue = issue
 
-    def _search_started(self, started: float, at: datetime) -> None:
+    def _search_started(self, started: float) -> None:
         self._eligible = started + PLANNING_INTERVAL.total_seconds()
-        self._eligible_at = at + PLANNING_INTERVAL
         if not self._stopping:
             self._schedule_wake()
 
@@ -209,7 +225,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         loop = asyncio.get_running_loop()
 
         def search() -> PlanningResult[None]:
-            loop.call_soon_threadsafe(self._search_started, self._monotonic(), self._now())
+            loop.call_soon_threadsafe(self._search_started, self._monotonic())
             return self.planner.plan(request)
 
         try:
@@ -229,15 +245,17 @@ class Controller(DataUpdateCoordinator[Snapshot]):
     async def _apply(self, observed: InverterObservation | None) -> None:
         now = self._now()
         auth = self._guard.observe(self.hass, self.config.charge_guard, now)
+        if self._result and self._result.generated_at > now:
+            self._invalidate(ValueError("planning clock moved before the cached forecast"))
+            self._dirty = True
         schedule = (_renewal_prefix(installation_schedule(self._result, now, auth), self._accepted, now)
                     if self._result else ())
         issue, reserve = self._planning_issue, self._reserve
         if self._result is None and issue is None:
             return
-        changed = not self._installed or schedule != self._accepted
-        if changed:
+        if schedule != self._accepted:
+            self._confirmed_at = None
             await self.inverter.install(schedule)
-            self._installed = True
             self._accepted = schedule
         now = self._now()
         current = next((leg for leg in schedule if leg.interval.start <= now < leg.interval.end), None)
@@ -265,9 +283,11 @@ class Controller(DataUpdateCoordinator[Snapshot]):
             telemetry_stale=sample is None or observed.maximum_charge_power is None,
             last_error=issue, last_healthy_at=(previous.last_healthy_at if previous else None) if issue else now,
             degraded_since=((previous.degraded_since if previous else None) or now) if issue else None,
-            schedule_confirmed_at=previous.schedule_confirmed_at if previous and not changed else None,
-            actuation_message=(previous.actuation_message if previous and not changed
-                               else "schedule accepted for reconciliation"),
+            last_controls_read_at=self._last_controls_read_at,
+            schedule_confirmed_at=self._confirmed_at,
+            actuation_message=self._inverter_issue or (
+                "native slot configuration read back" if self._confirmed_at else "schedule accepted for reconciliation"
+            ),
             charge_authorization=self._guard.diagnostics(now), accepted_schedule=schedule,
         ))
 
@@ -275,13 +295,13 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         now = self._now()
         deadlines = [now.replace(second=0, microsecond=0) + timedelta(minutes=1)]
         remaining = self._eligible - self._monotonic()
-        if remaining > 0 and self._eligible_at:
-            deadlines.append(self._eligible_at if self._eligible_at > now else now + timedelta(seconds=remaining))
+        if remaining > 0:
+            deadlines.append(now + timedelta(seconds=remaining))
         if self._result:
             deadlines.extend(leg.interval.end for leg in self._result.schedule if leg.interval.end > now)
         deadlines.extend(leg.interval.end for leg in self._accepted if leg.interval.end > now)
         wake = min(deadlines)
-        if self._timer and self._wake_at == wake:
+        if self._timer and self._wake_at is not None and now < self._wake_at <= wake:
             return
         if self._timer:
             self._timer()
@@ -300,6 +320,10 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         for remove in self._source_listeners:
             remove()
         self._source_listeners.clear()
+        if self._unsubscribe_solar:
+            self._unsubscribe_solar()
+            self._unsubscribe_solar = None
+            self._solar_coordinator = None
         if self._unsubscribe_dispatch:
             self._unsubscribe_dispatch()
             self._unsubscribe_dispatch = None
@@ -317,12 +341,15 @@ class Controller(DataUpdateCoordinator[Snapshot]):
 
 
 def _renewal_prefix(desired: Schedule, previous: Schedule, now: datetime) -> Schedule:
-    """Keep an equivalent active slot's expiry until its two-minute renewal window."""
-    if not desired or not previous:
-        return desired
-    leg, old = desired[0], previous[0]
-    if (old.interval.start <= now < old.interval.end and leg.interval.start <= now
-            and now + timedelta(minutes=2) < old.interval.end <= leg.interval.end
-            and leg.forced_battery_power == old.forced_battery_power and leg.target_energy == old.target_energy):
-        return (replace(leg, interval=Interval(leg.interval.start, old.interval.end)), *desired[1:])
-    return desired
+    """Renew equivalent active and prearmed instructions only near their existing expiry."""
+    prefix = []
+    for leg in desired:
+        for old in previous:
+            same_start = old.interval.start == leg.interval.start or max(old.interval.start, leg.interval.start) <= now
+            if (same_start and old.forced_battery_power == leg.forced_battery_power
+                    and old.target_energy == leg.target_energy
+                    and now + timedelta(minutes=2) < old.interval.end < leg.interval.end):
+                leg = replace(leg, interval=Interval(leg.interval.start, old.interval.end))
+                break
+        prefix.append(leg)
+    return tuple(prefix)

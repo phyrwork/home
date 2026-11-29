@@ -51,7 +51,7 @@ class Config:
     tariff: TariffConfig
     solar: SolarConfig
     solis: SolisConfig
-    cycle_discharge_duration_entity_id: str
+    cycle_discharge_duration_entity_id: str | None
     charge_guard: ChargeGuardConfig
 
 
@@ -64,10 +64,10 @@ def from_mapping(value: Mapping[str, Any]) -> Config:
             "tariff",
             "solar",
             "solis",
-            "cycle_discharge_duration_entity_id",
             "charge_guard",
         },
         name="config",
+        optional={"cycle_discharge_duration_entity_id"},
     )
 
     battery = _mapping(source["battery"], "battery")
@@ -112,11 +112,11 @@ def from_mapping(value: Mapping[str, Any]) -> Config:
     if not isinstance(entry_id, str) or not entry_id:
         raise ValueError("solar.config_entry_id must be a non-empty string")
 
-    cycle_duration = _entity(
-        source["cycle_discharge_duration_entity_id"],
-        "cycle_discharge_duration_entity_id",
-        "input_number",
-    )
+    cycle_duration = None
+    if "cycle_discharge_duration_entity_id" in source:
+        cycle_duration = _entity(
+            source["cycle_discharge_duration_entity_id"], "cycle_discharge_duration_entity_id", "input_number",
+        )
     guard = _mapping(source["charge_guard"], "charge_guard")
     _keys(guard, {"ev_power_entity_id", "intelligent_state_entity_id", "dispatches_retrieved_entity_id"}, name="charge_guard")
     return Config(

@@ -66,7 +66,7 @@ async def until(predicate):
 
 
 def solar(now):
-    return _solar_intervals({"wh_hours": {(now + timedelta(hours=i)).isoformat(): 0 for i in range(5)}})
+    return _solar_intervals({now + timedelta(hours=i): 0 for i in range(5)}, now)
 
 
 def bind_clock(monkeypatch, start):
@@ -223,9 +223,9 @@ async def test_midday_pv_preserves_export_and_shifts_charging_on_full_lookahead(
         hass.states.async_set(entity, value)
     amounts = []
     for sunny_wh in (0, 8000):
-        pv = _solar_intervals({"wh_hours": {
-            (now + timedelta(minutes=30*i)).isoformat(): sunny_wh if i == 0 else 0 for i in range(25)
-        }})
+        pv = _solar_intervals({
+            now + timedelta(minutes=30*i): sunny_wh if i == 1 else 0 for i in range(25)
+        }, now)
         monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast", AsyncMock(return_value=pv))
         auth = ctrl._guard.observe(hass, guard, now)
         req = await planning_request(hass, settings, ctrl.inverter.observe(), auth)

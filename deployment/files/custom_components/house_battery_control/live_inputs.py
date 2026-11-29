@@ -19,8 +19,12 @@ from .planners import (
 )
 
 
-def _opportunities(attributes: Mapping[str, object], horizon: Interval) -> tuple[Interval, ...]:
-    periods = []
+def _dispatch_intervals(
+    attributes: Mapping[str, object], horizon: Interval,
+) -> tuple[tuple[Interval, ...], tuple[Interval, ...]]:
+    """Return expected home charger demand and smart-dispatch intervals respectively."""
+    charging = []
+    smart = []
     for field in ("planned_dispatches", "started_dispatches"):
         entries = attributes.get(field, ())
         if isinstance(entries, str):
@@ -34,9 +38,19 @@ def _opportunities(attributes: Mapping[str, object], horizon: Interval) -> tuple
             end = instant(sources._parse_datetime(entry.get("end"), "dispatch end"))
             if start >= end:
                 raise ValueError("invalid dispatch duration")
+            if field == "started_dispatches":
+                end = min(end, settlement_start(horizon.start) + timedelta(minutes=30))
             left, right = max(start, horizon.start), min(end, horizon.end)
             if left < right:
-                periods.append(Interval(left, right))
+                interval = Interval(left, right)
+                charging.append(interval)
+                source = entry.get("source")
+                if source is None or str(source).lower() in ("smart", "smart-charge"):
+                    smart.append(interval)
+    return _merge(charging), _merge(smart)
+
+
+def _merge(periods: Sequence[Interval]) -> tuple[Interval, ...]:
     merged: list[Interval] = []
     for period in sorted(periods, key=lambda item: item.start):
         if merged and period.start <= merged[-1].end:
@@ -82,14 +96,14 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
     if export_status is not sources.CoverageStatus.COMPLETE:
         raise ValueError(", ".join(issues))
     horizon = Interval(now, end)
-    periods = _opportunities(sources._state(hass, dispatch.source).attributes, horizon)
+    periods, smart = _dispatch_intervals(sources._state(hass, dispatch.source).attributes, horizon)
     zone = dt_util.get_time_zone(hass.config.time_zone)
     if zone is None:
         raise ValueError("unknown Home Assistant timezone")
     load = sources.forecast_load(now=now, horizon_end=end, timezone=zone)
-    solar = await sources.solar_forecast(hass, config.solar.config_entry_id)
+    solar = await sources.solar_forecast(hass, config.solar.config_entry_id, now)
     boundaries = {now, end}
-    for interval in (*imports, *exports, *periods, *(item.interval for item in (*load, *solar))):
+    for interval in (*imports, *exports, *periods, *smart, *(item.interval for item in (*load, *solar))):
         boundaries.update(t for t in (instant(interval.start), instant(interval.end)) if now < t < end)
     next_period = settlement_start(now) + timedelta(minutes=30)
     boundary = next_period
@@ -103,14 +117,14 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
         interval = Interval(left, right)
         buy = next(rate for rate in imports if rate.start <= left < rate.end)
         sell = next(rate for rate in exports if rate.start <= left < rate.end)
-        expected = any(period.start <= left < period.end for period in periods)
+        expected_smart = any(period.start <= left < period.end for period in smart)
         settlement = settlement_start(left)
         expected_cheap = settlement >= next_period and any(
-            period.start < settlement + timedelta(minutes=30) and settlement < period.end for period in periods
+            period.start < settlement + timedelta(minutes=30) and settlement < period.end for period in smart
         )
         static = ChargeAuthorization(now).authorized_until(left) is not None
         confirmed = authorization.authorized_until(left) is not None
-        future_dispatch = left >= next_period and expected
+        future_dispatch = left >= next_period and expected_smart
         tariff = TariffClassification.PEAK
         if static:
             tariff = TariffClassification.STATIC_OFF_PEAK

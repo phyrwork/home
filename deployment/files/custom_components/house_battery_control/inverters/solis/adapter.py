@@ -29,7 +29,7 @@ class SolisInverter:
     def __init__(self, writer: SolisAdapter, capacity: Energy, reserve_soc: Decimal, *,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC),
                  horizon: timedelta = INSTALLATION_HORIZON,
-                 report: Callable[[datetime | None, str | None], None] | None = None) -> None:
+                 report: Callable[[datetime | None, str | None, datetime | None], None] | None = None) -> None:
         """Bind the commissioned equipment, installation horizon and clock."""
         if capacity <= 0 or not 0 <= reserve_soc <= 100 or horizon <= timedelta():
             raise ValueError("invalid Solis equipment or installation horizon")
@@ -39,6 +39,7 @@ class SolisInverter:
         self.now = now
         self.horizon = horizon
         self.report = report
+        self._last_report: tuple[bool, str | None, datetime | None] | None = None
         self._schedule: Schedule = ()
         self._completed: set[ScheduleInterval] = set()
         self._wake = asyncio.Event()
@@ -106,6 +107,7 @@ class SolisInverter:
             if leg.target_energy is not None and leg.target_energy > self.capacity:
                 raise ValueError("target outside battery capacity")
         if schedule != self._schedule:
+            self._last_report = None
             self._completed.intersection_update(schedule)
             self._schedule = schedule
             self._wake.set()
@@ -137,20 +139,33 @@ class SolisInverter:
         power, target = leg.forced_battery_power, leg.target_energy
         if power is None or target is None or leg.interval.end <= state.observed_at:
             return None
-        start = max(leg.interval.start, state.observed_at.replace(second=0, microsecond=0))
-        minute = start.replace(second=0, microsecond=0)
-        if start > state.observed_at and start > minute:
-            minute += _MINUTE
-        end = leg.interval.end.replace(second=0, microsecond=0)
-        if end <= max(minute, state.observed_at):
-            return None
+        if state.persistent is None:
+            raise ValueError("inverter clock unavailable")
+        native_now = state.persistent.inverter_time.astimezone(UTC)
+        offset = native_now - state.observed_at
+        owner = SlotOwner.CHEAP_CHARGING if power > 0 else SlotOwner.RESERVE_EXPORT
         zone = self.writer.timezone
+        native_start = leg.interval.start + offset
+        minute = native_start.replace(second=0, microsecond=0)
+        if minute < native_start:
+            minute += _MINUTE
+        if leg.interval.start <= state.observed_at:
+            current_minute = native_now.replace(second=0, microsecond=0)
+            slots = (state.direction(key) for key in self.writer.config.allocation(owner))
+            prearmed = minute > current_minute and any(
+                slot.enabled and slot.schedule and slot.schedule.start_minute == _local_minute(minute, zone)
+                for slot in slots
+            )
+            if not prearmed:
+                minute = current_minute
+        end = (leg.interval.end + offset).replace(second=0, microsecond=0)
+        if end <= max(minute, native_now):
+            return None
         local_start, local_end = minute.astimezone(zone), end.astimezone(zone)
         if (local_start.utcoffset() != local_end.utcoffset()
                 or any(t.replace(fold=0).utcoffset() != t.replace(fold=1).utcoffset()
                        for t in (local_start, local_end))):
             raise ValueError("Solis wall clock cannot encode a clock change")
-        owner = SlotOwner.CHEAP_CHARGING if power > 0 else SlotOwner.RESERVE_EXPORT
         direction = SlotDirection.CHARGE if power > 0 else SlotDirection.DISCHARGE
         current, grid = self._limits(state, owner)
         if current is None or grid is None:
@@ -184,7 +199,9 @@ class SolisInverter:
         config, zone = self.writer.config, self.writer.timezone
         menus = []
         remaining = {owner: len(config.allocation(owner)) for owner in (SlotOwner.CHEAP_CHARGING, SlotOwner.RESERVE_EXPORT)}
-        minute = _local_minute(state.observed_at, zone)
+        if state.persistent is None:
+            return ()
+        minute = _local_minute(state.persistent.inverter_time, zone)
         for segment in segments:
             split = split_intent(LogicalIntent((segment,)), timezone=zone, midnight_end=config.midnight_end)
             for part in split.segments:
@@ -214,13 +231,20 @@ class SolisInverter:
                 used.add(item.key)
         return tuple(assigned[index] for index in sorted(assigned))
 
+    def _report(self, verified_at: datetime | None, issue: str | None, source_at: datetime | None) -> None:
+        """Publish a changed reconciliation outcome or a new HA control observation."""
+        evidence = (verified_at is not None, issue, source_at)
+        if self.report and evidence != self._last_report:
+            self._last_report = evidence
+            self.report(verified_at, issue, source_at)
+
     async def _reconcile(self) -> bool:
         """Perform one verified write and return whether to read back immediately."""
         writer = self.writer
         deadline = asyncio.get_running_loop().time() + 80
-        await writer.refresh_pending(deadline=deadline)
         state = self._state()
         issues = writer.control_issues(state)
+        controls_reported_at = None if issues else state.controls_reported_at
         problem = next((issue.message for issue in issues), None)
         commissioned = writer.prerequisites_match(state, self.reserve_soc)
         if not commissioned:
@@ -237,33 +261,41 @@ class SolisInverter:
                         self._completed.add(leg)
         native = () if not commissioned else self._allocate(
             [segment for leg, segment in segments if leg not in self._completed], state)
-        if self.report and problem:
-            self.report(None, problem)
+        if problem:
+            self._report(None, problem, controls_reported_at)
         wanted = {n.key: n for n in native}
-        minute = _local_minute(state.observed_at, writer.timezone)
+        native_now = state.persistent.inverter_time if state.persistent is not None else state.observed_at
+        minute = _local_minute(native_now, writer.timezone)
+        pending = {issue.entity_id for issue in issues if issue.code == "write_unconfirmed"}
         conflicts = [
             direction.key for slot in state.slots for direction in (slot.charge, slot.discharge)
-            if direction.key in self._uncertain_enables or (
+            if writer.config.direction(direction.key).enable_entity_id not in pending
+            and (direction.key in self._uncertain_enables or (
                 direction.enabled and (direction.key not in wanted or
-                    not _direction_matches(direction, wanted[direction.key], now_minute=minute)))
+                    not _direction_matches(direction, wanted[direction.key], now_minute=minute))))
         ]
         if conflicts:
             index = conflicts.index(self._last_stop) + 1 if self._last_stop in conflicts else 0
             self._last_stop = conflicts[index % len(conflicts)]
             result = await writer.stop(self._last_stop, deadline=deadline, force=self._last_stop in self._uncertain_enables)
             if result.success:
+                self._last_report = None
                 self._uncertain_enables.discard(self._last_stop)
-            elif self.report:
-                self.report(None, result.message or str(result.outcome))
+            else:
+                self._report(None, result.message or str(result.outcome), controls_reported_at)
+                if pending:
+                    await writer.refresh_pending(deadline=deadline)
             return result.success
+        if pending:
+            await writer.refresh_pending(deadline=deadline)
+            return not writer._pending_entities()
         if self._closing:
             return False
         if problem or any(d.enabled is None for s in state.slots for d in (s.charge, s.discharge)):
             return False
         change = writer.next_native_change(state, native)
         if change is None:
-            if self.report:
-                self.report(None if conversion_issue else state.observed_at, conversion_issue)
+            self._report(None if conversion_issue else state.observed_at, conversion_issue, controls_reported_at)
             return False
         result = await writer.apply(change, deadline=deadline)
         if change.target is True and result.outcome in {
@@ -272,8 +304,10 @@ class SolisInverter:
             self._uncertain_enables.update(
                 item.key for item in native if writer.config.direction(item.key).enable_entity_id == change.entity_id
             )
-        if self.report and not result.success:
-            self.report(None, result.message or str(result.outcome))
+        if result.success:
+            self._last_report = None
+        else:
+            self._report(None, result.message or str(result.outcome), controls_reported_at)
         return result.success
 
     async def _run(self) -> None:
@@ -287,8 +321,7 @@ class SolisInverter:
                     if all(d.enabled is False for slot in state.slots for d in (slot.charge, slot.discharge)):
                         return
             except Exception as exc:
-                if self.report:
-                    self.report(None, str(exc))
+                self._report(None, str(exc), None)
                 _LOGGER.exception("Solis schedule reconciliation failed")
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=5)

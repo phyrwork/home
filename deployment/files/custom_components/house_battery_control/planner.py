@@ -1807,7 +1807,7 @@ async def _forecast_intervals(
     if zone is None:
         raise ValueError("Home Assistant timezone is invalid")
     load_items = forecast_load(now=start, horizon_end=end, timezone=zone)
-    solar_items = await solar_forecast(hass, config.solar.config_entry_id)
+    solar_items = await solar_forecast(hass, config.solar.config_entry_id, start)
     boundaries = {start, end}
     for items in (load_items, solar_items, rates):
         for item in items:
@@ -1832,27 +1832,34 @@ async def _forecast_intervals(
     return tuple(result)
 
 
-async def solar_forecast(hass: Any, entry_id: str) -> tuple[EnergyInterval, ...]:
-    """Read period energy from the configured Forecast.Solar installation."""
-    from homeassistant.components.forecast_solar.energy import async_get_solar_forecast
+async def solar_forecast(hass: Any, entry_id: str, start: datetime) -> tuple[EnergyInterval, ...]:
+    """Read the configured array's cached, period-ending Forecast.Solar energy."""
+    entry = hass.config_entries.async_get_entry(entry_id)
+    coordinator = getattr(entry, "runtime_data", None)
+    if entry is None or entry.domain != "forecast_solar" or coordinator is None:
+        raise ValueError("Forecast.Solar coordinator is unavailable")
+    if not coordinator.last_update_success:
+        raise ValueError("Forecast.Solar update failed")
+    return _solar_intervals(coordinator.data.wh_period, start)
 
-    return _solar_intervals(await async_get_solar_forecast(hass, entry_id))
 
-
-def _solar_intervals(raw: Mapping[str, Any] | None) -> tuple[EnergyInterval, ...]:
-    if not raw or not isinstance(raw.get("wh_hours"), Mapping):
-        raise ValueError("Forecast.Solar response is unavailable")
+def _solar_intervals(wh_period: Mapping[datetime, int | float], start: datetime) -> tuple[EnergyInterval, ...]:
+    """Place each Wh value between its preceding timestamp and its own endpoint."""
     periods = sorted(
-        (_parse_datetime(str(stamp), "solar forecast timestamp"), Decimal(str(value)))
-        for stamp, value in raw["wh_hours"].items()
+        (_instant(_aware(stamp, "solar forecast timestamp")), _decimal(wh, "solar forecast energy"))
+        for stamp, wh in wh_period.items()
     )
     if len(periods) < 2:
         raise ValueError("Forecast.Solar returned too few periods")
-    result: list[EnergyInterval] = []
-    for index, (start, wh) in enumerate(periods):
-        end = periods[index + 1][0] if index + 1 < len(periods) else start + (start - periods[index - 1][0])
-        result.append(EnergyInterval(TimeInterval(start, end), wh / Decimal(1000)))
-    return tuple(result)
+    if periods[-1][0] <= start:
+        raise ValueError("Forecast.Solar forecast expired before the planning horizon")
+    first_end, first_wh = periods[0]
+    if first_wh and first_end > start:
+        raise ValueError("Forecast.Solar first energy overlaps the horizon without a period start")
+    return tuple(
+        EnergyInterval(TimeInterval(start, end), wh / Decimal(1000))
+        for (start, _), (end, wh) in zip(periods, periods[1:])
+    )
 
 
 def _actual_battery_energy(config: Any, solis_state: Any) -> Decimal | None:

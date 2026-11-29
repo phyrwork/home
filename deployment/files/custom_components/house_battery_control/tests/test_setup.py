@@ -173,3 +173,79 @@ async def test_concurrent_stop_is_idempotent(hass: HomeAssistant) -> None:
     release.set()
     await hass.async_block_till_done()
     assert instance.async_stop.await_count == 1
+
+
+async def test_stop_during_initial_plan_releases_controller_and_listeners(hass):
+    instance = controller()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def initial_plan():
+        entered.set()
+        await release.wait()
+
+    instance.async_start.side_effect = initial_plan
+    instance.async_stop.side_effect = release.set
+    with (patch("custom_components.house_battery_control.Controller", return_value=instance),
+          patch("custom_components.house_battery_control.async_load_platform", AsyncMock())):
+        setup = asyncio.create_task(async_setup(hass, {DOMAIN: config()}))
+        await asyncio.wait_for(entered.wait(), 3)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await asyncio.wait_for(setup, 3)
+    instance.async_stop.assert_awaited_once()
+    assert DOMAIN not in hass.data and f"{DOMAIN}.listeners" not in hass.data
+
+
+async def test_yaml_loads_controller_and_publishes_diagnostics_with_unavailable_tariff(
+    hass, enable_custom_integrations,
+):
+    from homeassistant.setup import async_setup_component
+    from custom_components.house_battery_control.tests.test_solis import fixture
+
+    from homeassistant.util import dt as dt_util
+    solis, states = fixture()
+    now = dt_util.utcnow()
+    states[solis.telemetry.device_timestamp_entity_id]["state"] = str(now.timestamp())
+    states[solis.persistent.inverter_time_entity_id]["state"] = now.isoformat()
+    for entity_id, record in states.items():
+        hass.states.async_set(entity_id, record["state"], record["attributes"])
+    yaml_config = yaml.safe_load((Path(__file__).parents[3] / "house_battery_control.yaml").read_text())
+    yaml_config.pop("cycle_discharge_duration_entity_id")
+    assert await async_setup_component(hass, DOMAIN, {DOMAIN: yaml_config})
+    await hass.async_block_till_done()
+    try:
+        assert hass.states.is_state("sensor.house_battery_control_health", "degraded")
+        heartbeat = hass.states.get("sensor.house_battery_control_heartbeat")
+        assert heartbeat and yaml_config["tariff"]["import_rates_entity_id"] in heartbeat.attributes["last_error"]
+    finally:
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+
+
+async def test_solar_listener_tracks_late_setup_reload_and_shutdown(hass, monkeypatch):
+    from types import SimpleNamespace
+    from test_live_integration import START, bind_clock, populate, register_solis_services, solar
+
+    advance = bind_clock(monkeypatch, START)
+    settings = populate(hass, START)
+    owner = Controller(hass, settings)
+    register_solis_services(hass, owner._now)
+    entry = SimpleNamespace(runtime_data=None)
+    first, second = MagicMock(), MagicMock()
+    monkeypatch.setattr(type(hass.config_entries), "async_get_entry", lambda entries, key: entry)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(START)))
+    try:
+        await owner.async_start()
+        entry.runtime_data = first
+        advance(60)
+        await hass.async_block_till_done()
+        first.async_add_listener.assert_called_once_with(owner.trigger)
+        entry.runtime_data = second
+        first.async_add_listener.call_args.args[0]()
+        await hass.async_block_till_done()
+        first.async_add_listener.return_value.assert_called_once_with()
+        second.async_add_listener.assert_called_once_with(owner.trigger)
+    finally:
+        await owner.async_stop()
+    second.async_add_listener.return_value.assert_called_once_with()
