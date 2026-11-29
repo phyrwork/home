@@ -127,7 +127,7 @@ async def test_wall_clock_rollback_releases_future_plan_and_reschedules_from_mon
         wake(now)
         await until(lambda: hass.states.is_state(enabled, "off"))
         assert controller.data.health is ControllerHealth.DEGRADED
-        assert controller.data.accepted_schedule == ()
+        assert controller.data.installed_schedule == ()
         wake, at = timers.popitem()
         assert at == now + timedelta(seconds=20)
         now = at
@@ -194,7 +194,7 @@ async def test_initial_unforced_plan_reports_the_already_verified_empty_schedule
         await until(lambda: controller._last_controls_read_at is not None)
         release.set()
         await started
-        assert controller.data.accepted_schedule == ()
+        assert controller.data.installed_schedule == ()
         assert controller.data.schedule_confirmed_at == START
         assert controller.data.actuation_message == "native slot configuration read back"
     finally:

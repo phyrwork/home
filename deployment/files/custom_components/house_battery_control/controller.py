@@ -288,7 +288,9 @@ class Controller(DataUpdateCoordinator[Snapshot]):
             actuation_message=self._inverter_issue or (
                 "native slot configuration read back" if self._confirmed_at else "schedule accepted for reconciliation"
             ),
-            charge_authorization=self._guard.diagnostics(now), accepted_schedule=schedule,
+            charge_authorization=self._guard.diagnostics(now), installed_schedule=schedule,
+            full_schedule=self._result.schedule if self._result else None,
+            plan_generated_at=self._result.generated_at if self._result else None,
         ))
 
     def _schedule_wake(self) -> None:

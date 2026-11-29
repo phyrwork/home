@@ -40,4 +40,6 @@ class Snapshot:
     attempt: int | None = None
     next_retry_at: datetime | None = None
     charge_authorization: dict[str, object] | None = None
-    accepted_schedule: Schedule | None = None
+    installed_schedule: Schedule | None = None
+    full_schedule: Schedule | None = None
+    plan_generated_at: datetime | None = None

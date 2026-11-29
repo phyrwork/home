@@ -226,3 +226,25 @@ def test_reserve_forecast_is_unavailable_without_target_and_clamps_at_margin(
         replace(snapshot(), reserve_target_energy_kwh=Decimal("5.215359"))
     )
     assert sensor.native_value == 0.0
+
+
+def test_schedule_attributes_advance_at_boundary_without_replan(hass: HomeAssistant) -> None:
+    from custom_components.house_battery_control.planners.types import Energy, Interval, Power, ScheduleInterval
+
+    boundary = NOW + timedelta(hours=2)
+    idle = ScheduleInterval(Interval(NOW, boundary), None)
+    charge = ScheduleInterval(Interval(boundary, boundary + timedelta(hours=1)), Power(Decimal(5)), Energy(Decimal(30)))
+    data = replace(snapshot(), full_schedule=(idle, charge), installed_schedule=(), plan_generated_at=NOW)
+    instance = controller(hass, data)
+    action = ActionSensor(instance)
+    attrs = action.extra_state_attributes
+    assert attrs["full_schedule"] == [attrs["current_interval"], attrs["next_interval"]]
+    assert attrs["installed_schedule"] == []
+    assert attrs["next_interval"] == {
+        "start": boundary.isoformat(), "end": charge.interval.end.isoformat(),
+        "forced_battery_power_kw": 5.0, "target_energy_kwh": 30.0,
+    }
+    instance.async_set_updated_data(replace(data, heartbeat_at=boundary))
+    assert action.extra_state_attributes["current_interval"] == attrs["next_interval"]
+    assert action.extra_state_attributes["next_interval"] is None
+    assert action.extra_state_attributes["plan_generated_at"] == NOW.isoformat()
