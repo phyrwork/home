@@ -115,7 +115,7 @@ class ActionSensor(_SnapshotSensor):
             return None
         plan = data.full_schedule
         now = data.heartbeat_at
-        full = [_interval(leg) for leg in plan] if plan is not None else None
+        full = [dict(_interval(leg), charging_basis=leg.charging_basis) for leg in plan] if plan is not None else None
         current = following = None
         for index, leg in enumerate(plan or ()):
             if leg.interval.start <= now < leg.interval.end:

@@ -21,7 +21,7 @@ from .inverters.solis.controls import SolisAdapter
 from .live_inputs import forecast_reserve, planning_request
 from .model import ControllerHealth, StrategyAction
 from .planners import Energy, Interval, PlanningRequest, PlanningResult, RelaxationPlanner, Schedule
-from .snapshot import Snapshot
+from .snapshot import PublishedInterval, Snapshot, published_schedule
 
 _LOGGER = logging.getLogger(__name__)
 PLANNING_INTERVAL = timedelta(minutes=1)
@@ -49,6 +49,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self._worker: asyncio.Task[None] | None = None
         self._search: asyncio.Task[None] | None = None
         self._result: PlanningResult[None] | None = None
+        self._published: tuple[PublishedInterval, ...] | None = None
         self._reserve: Decimal | None = None
         self._eligible = 0.0
         self._wake_at: datetime | None = None
@@ -210,6 +211,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
     def _invalidate(self, exc: Exception) -> None:
         self._generation += 1
         self._result = None
+        self._published = None
         self._reserve = None
         issue = str(exc) or type(exc).__name__
         if issue != self._planning_issue:
@@ -231,6 +233,8 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         try:
             result = await self.hass.async_add_executor_job(search)
             if generation == self._generation and settlement_start(result.generated_at) == settlement_start(self._now()):
+                params = request.simulator_params
+                self._published = published_schedule(result.schedule, params.forecast, params.grid_charging_windows)
                 self._result = result
                 self._reserve = forecast_reserve(request)
                 self._planning_issue = None
@@ -289,7 +293,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                 "native slot configuration read back" if self._confirmed_at else "schedule accepted for reconciliation"
             ),
             charge_authorization=self._guard.diagnostics(now), installed_schedule=schedule,
-            full_schedule=self._result.schedule if self._result else None,
+            full_schedule=self._published,
             plan_generated_at=self._result.generated_at if self._result else None,
         ))
 
@@ -299,8 +303,8 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         remaining = self._eligible - self._monotonic()
         if remaining > 0:
             deadlines.append(now + timedelta(seconds=remaining))
-        if self._result:
-            deadlines.extend(leg.interval.end for leg in self._result.schedule if leg.interval.end > now)
+        if self._published:
+            deadlines.extend(leg.interval.end for leg in self._published if leg.interval.end > now)
         deadlines.extend(leg.interval.end for leg in self._accepted if leg.interval.end > now)
         wake = min(deadlines)
         if self._timer and self._wake_at is not None and now < self._wake_at <= wake:

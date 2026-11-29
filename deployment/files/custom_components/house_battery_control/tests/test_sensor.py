@@ -229,11 +229,12 @@ def test_reserve_forecast_is_unavailable_without_target_and_clamps_at_margin(
 
 
 def test_schedule_attributes_advance_at_boundary_without_replan(hass: HomeAssistant) -> None:
-    from custom_components.house_battery_control.planners.types import Energy, Interval, Power, ScheduleInterval
+    from custom_components.house_battery_control.planners.types import Energy, Interval, Power
+    from custom_components.house_battery_control.snapshot import PublishedInterval
 
     boundary = NOW + timedelta(hours=2)
-    idle = ScheduleInterval(Interval(NOW, boundary), None)
-    charge = ScheduleInterval(Interval(boundary, boundary + timedelta(hours=1)), Power(Decimal(5)), Energy(Decimal(30)))
+    idle = PublishedInterval(Interval(NOW, boundary), None)
+    charge = PublishedInterval(Interval(boundary, boundary + timedelta(hours=1)), Power(Decimal(5)), Energy(Decimal(30)), "scheduled dynamic off-peak")
     data = replace(snapshot(), full_schedule=(idle, charge), installed_schedule=(), plan_generated_at=NOW)
     instance = controller(hass, data)
     action = ActionSensor(instance)
@@ -242,9 +243,32 @@ def test_schedule_attributes_advance_at_boundary_without_replan(hass: HomeAssist
     assert attrs["installed_schedule"] == []
     assert attrs["next_interval"] == {
         "start": boundary.isoformat(), "end": charge.interval.end.isoformat(),
-        "forced_battery_power_kw": 5.0, "target_energy_kwh": 30.0,
+        "forced_battery_power_kw": 5.0, "target_energy_kwh": 30.0, "charging_basis": "scheduled dynamic off-peak",
     }
     instance.async_set_updated_data(replace(data, heartbeat_at=boundary))
     assert action.extra_state_attributes["current_interval"] == attrs["next_interval"]
     assert action.extra_state_attributes["next_interval"] is None
     assert action.extra_state_attributes["plan_generated_at"] == NOW.isoformat()
+
+
+def test_continuous_charge_splits_only_when_basis_changes() -> None:
+    from custom_components.house_battery_control.planners.types import (
+        Energy, ForecastInterval, GridChargingWindow, Interval, Power, Price, ScheduleInterval, TariffClassification,
+    )
+    from custom_components.house_battery_control.snapshot import published_schedule
+
+    times = [NOW + timedelta(minutes=10*i) for i in range(6)]
+    periods = [Interval(a, b) for a, b in zip(times, times[1:])]
+    zero, price = Energy(Decimal(0)), Price(Decimal("0.1"))
+    forecast = tuple(ForecastInterval(p, zero, zero, price, price, TariffClassification.DYNAMIC_OFF_PEAK
+                                      if i < 4 else TariffClassification.STATIC_OFF_PEAK)
+                     for i, p in enumerate(periods))
+    windows = tuple(GridChargingWindow(p, i >= 3) for i, p in enumerate(periods) if i != 0)
+    leg = ScheduleInterval(Interval(times[0], times[-1]), Power(Decimal(5)), Energy(Decimal(30)))
+    rows = published_schedule((leg,), forecast, windows)
+    assert [(r.interval.start, r.interval.end, r.charging_basis) for r in rows] == [
+        (times[0], times[1], None),
+        (times[1], times[3], "scheduled dynamic off-peak"),
+        (times[3], times[4], "validated dynamic off-peak"),
+        (times[4], times[5], "static off-peak"),
+    ]
