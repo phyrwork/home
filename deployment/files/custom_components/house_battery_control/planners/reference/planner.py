@@ -12,6 +12,7 @@ from typing import TypeVar
 from ..errors import InfeasiblePlanError, PlanningRequestError
 from ..simulator import Simulator
 from ..operating_cost import OperatingCost
+from .._schedule import effective_schedule
 from ..types import (
     Energy, Interval, PlanningRequest, PlanningResult, Power, ScheduleInterval,
     SimulationState,
@@ -162,7 +163,7 @@ class ReferencePlanner:
             rows = simulator.step(state, command)
             simulation.extend(rows)
             state = rows[-1].end
-        result = PlanningResult(None, times[0], schedule, tuple(simulation))
+        result = PlanningResult(None, times[0], effective_schedule(schedule, simulation), tuple(simulation))
         if score(result.simulation) != best:
             raise RuntimeError("reconstructed schedule differs from search cost")
         metrics = SearchMetrics(sum(map(len, layers)), simulated, dominated, pruned)

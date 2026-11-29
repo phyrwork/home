@@ -10,6 +10,7 @@ from .minute import Minute, minutes, simulated_interval
 from .minute_target_bound import suffix_bounds
 from .minute_integer import MinuteDomain
 from .minute_bound import IntegerBound
+from .._schedule import effective_schedule
 from ..types import PlanningRequest, PlanningResult
 
 
@@ -171,6 +172,6 @@ def solve(request: PlanningRequest[None], energy_step: Fraction | None = None) -
         energy = end
     if verified_cost != best_cost:
         raise ArithmeticError("winning control sequence does not reproduce its minimum cost")
-    result = PlanningResult(None, slices[0].interval.start, tuple(schedule), tuple(simulation))
+    result = PlanningResult(None, slices[0].interval.start, effective_schedule(schedule, simulation), tuple(simulation))
     return MinuteOutcome(result, Fraction(best_cost, domain.cost_scale),
                          Fraction(min(best_cost, lower_bound), domain.cost_scale), edges, reached, complete)

@@ -125,7 +125,9 @@ def test_hand_calculated_arbitrage() -> None:
     # exported, 1 AC kWh of load supplied and 5 stored kWh withdrawn.
     assert abs(searched.wear - D(".10")) < D("1e-24")
     assert abs(searched.revenue - D(".72")) < D("1e-24")
-    assert (searched.imports, searched.shortfall, searched.opening_energy, searched.closing_energy) == (0, 5, 10, 5)
+    assert (searched.imports, searched.opening_energy) == (0, 10)
+    assert abs(searched.shortfall - 5) < D("1e-24")
+    assert abs(searched.closing_energy - 5) < D("1e-24")
     assert actual == Score(D(".29"), D(".45"), D(".05"), Energy(D(0)), Energy(D(10)), Energy(D(10)))
     assert actual.net == D("-.11")
 

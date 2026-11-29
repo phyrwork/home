@@ -24,7 +24,8 @@ class Planner(Protocol[PlanningStateT]):
             A schedule and simulation covering the requested horizon. Each
             command uses one of the battery's installable powers: unforced,
             maximum charge to an installable ceiling, or maximum discharge
-            to an installable floor.
+            to an installable floor. Adjacent commands must differ in power or
+            target energy.
 
         Raises:
             PlanningError: An expected failure prevents producing a result.

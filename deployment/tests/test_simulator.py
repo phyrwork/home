@@ -595,3 +595,45 @@ def test_ev_charge_limit_applies_to_forecast_and_transitions(
     assert [r.interval for r in rows if r.ev_consumption] == list(expected)
     assert rows[-1].end.ev_battery_energy == (None if initial is None else vehicle.battery_capacity)
     assert params.ev_parameters == vehicle
+
+
+@pytest.mark.parametrize(("forced", "goal", "legs"), [
+    (None, None, 1),
+    (power("4"), energy("10"), 1),
+    (power("4"), energy("5.1"), 3),
+])
+def test_emitted_schedule_coalesces_only_equivalent_commands(forced, goal, legs) -> None:
+    req = request()
+    params = replace(req.simulator_params, grid_charging_windows=(GridChargingWindow(span(0, 60), True),))
+    simulator = Simulator(params)
+    controls = tuple(ScheduleInterval(period, forced, goal) for period in (span(0, 30), span(30, 60)))
+    state = req.initial_simulation_state
+    simulation = []
+    for control in controls:
+        rows = simulator.step(state, control)
+        simulation.extend(rows)
+        state = rows[-1].end
+    from planners._schedule import effective_schedule
+
+    with pytest.raises(ValueError, match="different controls"):
+        PlanningResult(None, START, controls, tuple(simulation))
+    result = PlanningResult(None, START, effective_schedule(controls, simulation), tuple(simulation))
+    assert len(result.schedule) == legs
+    if legs == 1:
+        assert result.schedule == (ScheduleInterval(span(0, 60), forced, goal),)
+    else:
+        assert [leg.forced_battery_power for leg in result.schedule] == [forced, None, forced]
+        assert result.schedule[2].interval.start == controls[1].interval.start
+    replay = req.initial_simulation_state
+    for leg in result.schedule:
+        replay = simulator.step(replay, leg)[-1].end
+    assert replay == simulation[-1].end
+
+def test_schedule_coalescing_preserves_control_data_and_gaps() -> None:
+    from planners._schedule import coalesce
+
+    def charge(a: int, b: int, target: str) -> ScheduleInterval:
+        return ScheduleInterval(span(a, b), power("4"), energy(target))
+
+    commands = (charge(0, 10, "6"), charge(10, 20, "6"), charge(20, 30, "7"), charge(40, 50, "7"))
+    assert coalesce(commands) == (charge(0, 20, "6"), *commands[2:])
