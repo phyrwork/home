@@ -70,27 +70,44 @@ def solar(now):
 
 
 def bind_clock(monkeypatch, start):
-    monkeypatch.setattr(Controller, "_now", staticmethod(lambda: start))
-    monkeypatch.setattr("custom_components.house_battery_control.controller.async_track_point_in_utc_time",
-                        lambda hass, callback, at: asyncio.get_running_loop().call_later(
-                            (at - start).total_seconds(), callback, at).cancel)
+    now = start
+    timers = {}
+    def schedule(hass, callback, at):
+        timers[callback] = at
+        return lambda: timers.pop(callback, None)
+    def advance(seconds):
+        nonlocal now
+        now = start + timedelta(seconds=seconds)
+        for callback, at in tuple(timers.items()):
+            if at <= now:
+                timers.pop(callback)
+                callback(now)
+    monkeypatch.setattr(Controller, "_now", staticmethod(lambda: now))
+    monkeypatch.setattr(Controller, "_monotonic", staticmethod(lambda: (now - start).total_seconds()))
+    monkeypatch.setattr("custom_components.house_battery_control.controller.async_track_point_in_utc_time", schedule)
+    return advance
 
 
-async def test_live_setup_installs_withdraws_and_recovers(hass, monkeypatch):
-    bind_clock(monkeypatch, START)
-    hass.config.time_zone = "Europe/London"
-    settings = populate(hass, START)
+def register_solis_services(hass, now):
     writes = []
 
     async def apply(call: ServiceCall):
         entity = call.data["entity_id"]
         value = {"turn_on": "on", "turn_off": "off"}.get(call.service, call.data.get("value"))
-        hass.states.async_set(entity, str(value), hass.states.get(entity).attributes, context=call.context, timestamp=START.timestamp())
+        hass.states.async_set(entity, str(value), hass.states.get(entity).attributes, context=call.context, timestamp=now().timestamp())
         writes.append((entity, value))
 
     for domain, method in (("switch", "turn_on"), ("switch", "turn_off"),
                            ("number", "set_value"), ("text", "set_value")):
         hass.services.async_register(domain, method, apply)
+    return writes
+
+
+async def test_live_setup_installs_withdraws_and_recovers(hass, monkeypatch):
+    advance = bind_clock(monkeypatch, START)
+    hass.config.time_zone = "Europe/London"
+    settings = populate(hass, START)
+    writes = register_solis_services(hass, lambda: START)
     monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
                         AsyncMock(return_value=solar(START)))
     with patch("custom_components.house_battery_control.async_load_platform", AsyncMock()):
@@ -112,6 +129,7 @@ async def test_live_setup_installs_withdraws_and_recovers(hass, monkeypatch):
         await until(lambda: hass.states.is_state(enabled, "off"))
         assert ctrl.data.health == ControllerHealth.DEGRADED
         hass.states.async_set(import_id, "available", attributes)
+        advance(60)
         await until(lambda: hass.states.is_state(enabled, "on"))
         assert ctrl.data.health == ControllerHealth.HEALTHY
     finally:
@@ -167,7 +185,8 @@ async def test_tariff_withdrawn_during_search_never_installs_the_obsolete_result
     try:
         await asyncio.wait_for(entered.wait(), 5)
         hass.states.async_set(settings.tariff.export_rates_entity_id, "unavailable")
-        await until(lambda: controller._dirty)
+        await until(lambda: controller.data is not None and controller.data.health is ControllerHealth.DEGRADED)
+        install.assert_awaited_once_with(())
         release.set()
         await start
         assert controller.data.health is ControllerHealth.DEGRADED
@@ -220,3 +239,137 @@ async def test_midday_pv_preserves_export_and_shifts_charging_on_full_lookahead(
     dark, sunny = amounts
     assert dark[0] > sunny[0]
     assert sunny[1] > 0 and sunny[2] > 0
+
+
+async def test_sustained_events_limit_search_starts_and_native_writes(hass, monkeypatch):
+    advance = bind_clock(monkeypatch, START)
+    settings = populate(hass, START)
+    controller = Controller(hass, settings)
+    writes = register_solis_services(hass, controller._now)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(START)))
+    starts = []
+    samples = []
+    plan = controller.planner.plan
+
+    def record(request):
+        starts.append((controller._now() - START).total_seconds())
+        samples.append(request.state.battery_energy.at)
+        return plan(request)
+
+    monkeypatch.setattr(controller.planner, "plan", record)
+    try:
+        await controller.async_start()
+        await until(lambda: controller.data.schedule_confirmed_at is not None)
+        assert len(writes) == 3
+        for second in range(1, 180):
+            advance(second)
+            now = controller._now()
+            hass.states.async_set(settings.charge_guard.ev_power_entity_id, str(second))
+            hass.states.async_set(settings.solis.telemetry.device_timestamp_entity_id,
+                                  str(now.timestamp()), timestamp=now.timestamp())
+            await hass.async_block_till_done()
+        advance(180)
+        await hass.async_block_till_done()
+        assert starts == [0, 60, 120, 180]
+        assert samples[-1] == START + timedelta(seconds=179)
+        assert len(writes) == 3
+    finally:
+        await controller.async_stop()
+    assert len(writes) == 4
+
+
+async def test_cached_handover_prearms_next_slot_inside_throttle(hass, monkeypatch):
+    from custom_components.house_battery_control.planners import (
+        Interval, PlanningResult, Power, ScheduleInterval, Simulator,
+    )
+
+    hass.config.time_zone = "Europe/London"
+    start = START + timedelta(seconds=40)
+    advance = bind_clock(monkeypatch, start)
+    settings = populate(hass, START)
+    soc = settings.solis.telemetry.state_of_charge_entity_id
+    hass.states.async_set(soc, "60", hass.states.get(soc).attributes, timestamp=start.timestamp())
+    controller = Controller(hass, settings)
+    register_solis_services(hass, controller._now)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(START)))
+    starts = []
+
+    def schedule(request):
+        starts.append(controller._now())
+        params = request.simulator_params
+        battery = params.battery_parameters
+        first = start + timedelta(seconds=20)
+        second = first + timedelta(minutes=1)
+        legs = (ScheduleInterval(Interval(start, first), battery.maximum_charge_power, battery.charge_targets.maximum),
+                ScheduleInterval(Interval(first, second), None),
+                ScheduleInterval(Interval(second, params.horizon.end), Power(-battery.maximum_discharge_power),
+                                 battery.discharge_targets.minimum))
+        simulator = Simulator(params)
+        state = request.initial_simulation_state
+        rows = []
+        for leg in legs:
+            rows.extend(simulator.step(state, leg))
+            state = rows[-1].end
+        return PlanningResult(None, start, legs, tuple(rows))
+
+    monkeypatch.setattr(controller.planner, "plan", schedule)
+    try:
+        await controller.async_start()
+        discharge = settings.solis.slots[1].discharge
+        assert hass.states.is_state(discharge.enable_entity_id, "off")
+        advance(20)
+        await until(lambda: hass.states.is_state(discharge.enable_entity_id, "on"))
+        assert hass.states.is_state(discharge.time_entity_id, "05:02-05:15")
+        assert starts == [start]
+    finally:
+        await controller.async_stop()
+
+
+async def test_active_slot_withdrawn_while_replan_is_busy(hass, monkeypatch):
+    advance = bind_clock(monkeypatch, START)
+    settings = populate(hass, START)
+    controller = Controller(hass, settings)
+    writes = register_solis_services(hass, controller._now)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(START)))
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    plan = controller.planner.plan
+    starts = []
+
+    def delayed(request):
+        starts.append(controller._now())
+        if len(starts) == 2:
+            loop.call_soon_threadsafe(entered.set)
+            if not release.wait(5):
+                raise TimeoutError("test did not release planner")
+        return plan(request)
+
+    monkeypatch.setattr(controller.planner, "plan", delayed)
+    enabled = settings.solis.slots[0].charge.enable_entity_id
+    try:
+        await controller.async_start()
+        await until(lambda: hass.states.is_state(enabled, "on"))
+        advance(60)
+        await asyncio.wait_for(entered.wait(), 5)
+        advance(61)
+        entity = settings.tariff.import_rates_entity_id
+        attributes = hass.states.get(entity).attributes
+        hass.states.async_set(entity, "unavailable")
+        await until(lambda: hass.states.is_state(enabled, "off"))
+        assert writes[-1] == (enabled, "off")
+        hass.states.async_set(entity, "available", attributes)
+        await asyncio.sleep(0)
+        release.set()
+        await hass.async_block_till_done()
+        assert hass.states.is_state(enabled, "off")
+        assert len(starts) == 2
+        advance(120)
+        await until(lambda: hass.states.is_state(enabled, "on"))
+        assert starts == [START, START + timedelta(minutes=1), START + timedelta(minutes=2)]
+    finally:
+        release.set()
+        await controller.async_stop()

@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_point_in_utc_time, async_track_state_change_event
@@ -12,15 +14,17 @@ from homeassistant.util import dt as dt_util
 
 from .charge_authorization import ChargeGuard, settlement_start
 from .config import DOMAIN, Config
+from .inverters import InverterObservation
 from .inverters.schedule import installation_schedule
 from .inverters.solis import SolisInverter
 from .inverters.solis.controls import SolisAdapter
 from .live_inputs import forecast_reserve, planning_request
 from .model import ControllerHealth, StrategyAction
-from .planners import Energy, Interval, RelaxationPlanner, Schedule
+from .planners import Energy, Interval, PlanningRequest, PlanningResult, RelaxationPlanner, Schedule
 from .snapshot import Snapshot
 
 _LOGGER = logging.getLogger(__name__)
+PLANNING_INTERVAL = timedelta(minutes=1)
 
 
 class Controller(DataUpdateCoordinator[Snapshot]):
@@ -41,6 +45,17 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self._accepted: Schedule = ()
         self._guard = ChargeGuard(self._now())
         self._worker: asyncio.Task[None] | None = None
+        self._search: asyncio.Task[None] | None = None
+        self._result: PlanningResult[None] | None = None
+        self._reserve: Decimal | None = None
+        self._eligible = 0.0
+        self._eligible_at: datetime | None = None
+        self._wake_at: datetime | None = None
+        self._generation = 0
+        self._validate = False
+        self._withdraw: str | None = None
+        self._pending = False
+        self._installed = False
         self._dirty = False
         self._stopping = False
         self._source_listeners: list[CALLBACK_TYPE] = []
@@ -51,6 +66,10 @@ class Controller(DataUpdateCoordinator[Snapshot]):
     @staticmethod
     def _now() -> datetime:
         return dt_util.utcnow()
+
+    @staticmethod
+    def _monotonic() -> float:
+        return time.monotonic()
 
     async def async_start(self) -> None:
         """Subscribe to source changes and submit the initial schedule."""
@@ -73,18 +92,44 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         if self._worker is not None:
             await asyncio.shield(self._worker)
 
+        if self._search is not None:
+            await asyncio.shield(self._search)
+        if self._worker is not None:
+            await asyncio.shield(self._worker)
+
     @callback
     def _changed(self, event: Event) -> None:
+        qualified = self._guard.qualified
         self._guard.observe(self.hass, self.config.charge_guard, self._now())
-        self.trigger()
+        entity = event.data["entity_id"]
+        guard = self.config.charge_guard
+        if entity not in (guard.ev_power_entity_id, guard.intelligent_state_entity_id,
+                          guard.dispatches_retrieved_entity_id):
+            state = event.data.get("new_state")
+            if state is None or state.state in ("unknown", "unavailable"):
+                self._withdraw = f"required entity is unavailable: {entity}"
+                self._generation += 1
+            if entity in (self.config.tariff.import_rates_entity_id, self.config.tariff.export_rates_entity_id,
+                          self._dispatch_id):
+                self._validate = True
+        elif qualified == self._guard.qualified and self._monotonic() < self._eligible:
+            self._dirty = True
+            return
+        self._dirty = True
+        self._queue()
 
     @callback
     def trigger(self) -> None:
+        """Revalidate forecast inputs and request the next eligible search."""
+        self._validate = self._dirty = True
+        self._queue()
+
+    def _queue(self) -> None:
         if self._stopping:
             return
-        self._dirty = True
+        self._pending = True
         if self._worker is None or self._worker.done():
-            self._worker = self.hass.async_create_task(self._run(), f"{DOMAIN} planning", eager_start=False)
+            self._worker = self.hass.async_create_task(self._run(), f"{DOMAIN} coordination", eager_start=False)
 
     @callback
     def _inverter_report(self, verified_at: datetime | None, issue: str | None) -> None:
@@ -114,77 +159,140 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                                       if entity_id else None)
 
     async def _run(self) -> None:
-        while self._dirty and not self._stopping:
-            self._dirty = False
-            started = self._now()
-            schedule: Schedule = ()
-            issue = None
-            observed = None
-            reserve = None
-            next_change = None
-            try:
-                self._subscribe_dispatch()
-                auth = self._guard.observe(self.hass, self.config.charge_guard, started)
-                observed = self.inverter.observe()
-                request = await planning_request(self.hass, self.config, observed, auth)
-                if self._dirty:
-                    continue
-                reserve = forecast_reserve(request)
-                result = await self.hass.async_add_executor_job(self.planner.plan, request)
-                now = self._now()
-                if self._dirty or settlement_start(started) != settlement_start(now):
-                    self._dirty = True
-                    continue
-                auth = self._guard.observe(self.hass, self.config.charge_guard, now)
-                schedule = _renewal_prefix(installation_schedule(result, now, auth), self._accepted, now)
-                next_change = next((leg.interval.end for leg in result.schedule if leg.interval.end > now), None)
-            except Exception as exc:
-                issue = str(exc) or type(exc).__name__
-                if not self.data or self.data.last_error != issue:
-                    _LOGGER.warning("Withdrawing battery schedule: %s", issue)
-            self._planning_issue = issue
-            await self.inverter.install(schedule)
-            self._accepted = schedule
+        while self._pending and not self._stopping:
+            self._pending = False
             now = self._now()
-            current = next((leg for leg in schedule if leg.interval.start <= now < leg.interval.end), None)
-            power = current.forced_battery_power if current else None
-            action = StrategyAction.IDLE
-            if power:
-                action = StrategyAction.CHEAP_CHARGE if power > 0 else StrategyAction.RESERVE_DISCHARGE
-            sample = observed.battery_energy if observed else None
-            battery = self.config.battery
-            floor = current.target_energy if current and power is not None and power < 0 else None
-            previous = self.data
-            issue = issue or self._inverter_issue
-            self.async_set_updated_data(Snapshot(
-                now, ControllerHealth.DEGRADED if issue else ControllerHealth.HEALTHY,
-                action, issue or "relaxation planner schedule accepted", None,
-                battery_energy_kwh=sample.value if sample else None,
-                state_of_charge_percent=sample.value * 100 / battery.capacity_kwh if sample else None,
-                reserve_target_energy_kwh=reserve,
-                reserve_soc_percent=reserve * 100 / battery.capacity_kwh if reserve is not None else None,
-                reserve_balance_kwh=sample.value - reserve if sample and reserve is not None else None,
-                control_reserve_energy_kwh=floor,
-                control_reserve_balance_kwh=sample.value - floor if sample and floor is not None else None,
-                control_reserve_soc_percent=floor * 100 / battery.capacity_kwh if floor is not None else None,
-                telemetry_timestamp=sample.at if sample else None,
-                telemetry_stale=sample is None or observed.maximum_charge_power is None,
-                last_error=issue, last_healthy_at=(previous.last_healthy_at if previous else None) if issue else now,
-                degraded_since=((previous.degraded_since if previous else None) or now) if issue else None,
-                actuation_message="schedule accepted for reconciliation",
-                charge_authorization=self._guard.diagnostics(now), accepted_schedule=schedule,
-            ))
-            wake = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-            if next_change and now < next_change < wake:
-                wake = next_change
-            if self._timer:
-                self._timer()
-            self._timer = async_track_point_in_utc_time(self.hass, self._wake, wake)
+            validate, self._validate = self._validate, False
+            observed = None
+            due = self._dirty and self._monotonic() >= self._eligible and (
+                self._search is None or self._search.done())
+            if due:
+                self._dirty = False
+            try:
+                observed = self.inverter.observe()
+                auth = self._guard.observe(self.hass, self.config.charge_guard, now)
+                if self._withdraw:
+                    issue, self._withdraw = self._withdraw, None
+                    self._pending = self._dirty = True
+                    raise ValueError(issue)
+                if (observed.battery_energy is None or observed.maximum_charge_power is None
+                        or observed.maximum_discharge_power is None or observed.charge_targets is None
+                        or observed.discharge_targets is None):
+                    raise ValueError("fresh inverter energy, power limits and installable targets are required")
+                if validate or due:
+                    self._subscribe_dispatch()
+                    request = await planning_request(self.hass, self.config, observed, auth)
+                    if due and not self._withdraw:
+                        self._search = self.hass.async_create_task(
+                            self._optimise(request, self._generation), f"{DOMAIN} planning", eager_start=False)
+            except Exception as exc:
+                self._invalidate(exc)
+            await self._apply(observed)
+            self._schedule_wake()
+
+    def _invalidate(self, exc: Exception) -> None:
+        self._generation += 1
+        self._result = None
+        self._reserve = None
+        issue = str(exc) or type(exc).__name__
+        if issue != self._planning_issue:
+            _LOGGER.warning("Withdrawing battery schedule: %s", issue)
+        self._planning_issue = issue
+
+    def _search_started(self, started: float, at: datetime) -> None:
+        self._eligible = started + PLANNING_INTERVAL.total_seconds()
+        self._eligible_at = at + PLANNING_INTERVAL
+        if not self._stopping:
+            self._schedule_wake()
+
+    async def _optimise(self, request: PlanningRequest[None], generation: int) -> None:
+        loop = asyncio.get_running_loop()
+
+        def search() -> PlanningResult[None]:
+            loop.call_soon_threadsafe(self._search_started, self._monotonic(), self._now())
+            return self.planner.plan(request)
+
+        try:
+            result = await self.hass.async_add_executor_job(search)
+            if generation == self._generation and settlement_start(result.generated_at) == settlement_start(self._now()):
+                self._result = result
+                self._reserve = forecast_reserve(request)
+                self._planning_issue = None
+            else:
+                self._dirty = True
+        except Exception as exc:
+            if generation == self._generation:
+                self._invalidate(exc)
+        finally:
+            self._queue()
+
+    async def _apply(self, observed: InverterObservation | None) -> None:
+        now = self._now()
+        auth = self._guard.observe(self.hass, self.config.charge_guard, now)
+        schedule = (_renewal_prefix(installation_schedule(self._result, now, auth), self._accepted, now)
+                    if self._result else ())
+        issue, reserve = self._planning_issue, self._reserve
+        if self._result is None and issue is None:
+            return
+        changed = not self._installed or schedule != self._accepted
+        if changed:
+            await self.inverter.install(schedule)
+            self._installed = True
+            self._accepted = schedule
+        now = self._now()
+        current = next((leg for leg in schedule if leg.interval.start <= now < leg.interval.end), None)
+        power = current.forced_battery_power if current else None
+        action = StrategyAction.IDLE
+        if power:
+            action = StrategyAction.CHEAP_CHARGE if power > 0 else StrategyAction.RESERVE_DISCHARGE
+        sample = observed.battery_energy if observed else None
+        battery = self.config.battery
+        floor = current.target_energy if current and power is not None and power < 0 else None
+        previous = self.data
+        issue = issue or self._inverter_issue
+        self.async_set_updated_data(Snapshot(
+            now, ControllerHealth.DEGRADED if issue else ControllerHealth.HEALTHY,
+            action, issue or "relaxation planner schedule accepted", None,
+            battery_energy_kwh=sample.value if sample else None,
+            state_of_charge_percent=sample.value * 100 / battery.capacity_kwh if sample else None,
+            reserve_target_energy_kwh=reserve,
+            reserve_soc_percent=reserve * 100 / battery.capacity_kwh if reserve is not None else None,
+            reserve_balance_kwh=sample.value - reserve if sample and reserve is not None else None,
+            control_reserve_energy_kwh=floor,
+            control_reserve_balance_kwh=sample.value - floor if sample and floor is not None else None,
+            control_reserve_soc_percent=floor * 100 / battery.capacity_kwh if floor is not None else None,
+            telemetry_timestamp=sample.at if sample else None,
+            telemetry_stale=sample is None or observed.maximum_charge_power is None,
+            last_error=issue, last_healthy_at=(previous.last_healthy_at if previous else None) if issue else now,
+            degraded_since=((previous.degraded_since if previous else None) or now) if issue else None,
+            schedule_confirmed_at=previous.schedule_confirmed_at if previous and not changed else None,
+            actuation_message=(previous.actuation_message if previous and not changed
+                               else "schedule accepted for reconciliation"),
+            charge_authorization=self._guard.diagnostics(now), accepted_schedule=schedule,
+        ))
+
+    def _schedule_wake(self) -> None:
+        now = self._now()
+        deadlines = [now.replace(second=0, microsecond=0) + timedelta(minutes=1)]
+        remaining = self._eligible - self._monotonic()
+        if remaining > 0 and self._eligible_at:
+            deadlines.append(self._eligible_at if self._eligible_at > now else now + timedelta(seconds=remaining))
+        if self._result:
+            deadlines.extend(leg.interval.end for leg in self._result.schedule if leg.interval.end > now)
+        deadlines.extend(leg.interval.end for leg in self._accepted if leg.interval.end > now)
+        wake = min(deadlines)
+        if self._timer and self._wake_at == wake:
+            return
+        if self._timer:
+            self._timer()
+        self._wake_at = wake
+        self._timer = async_track_point_in_utc_time(self.hass, self._wake, wake)
 
     @callback
     def _wake(self, now: datetime) -> None:
         self._timer = None
-        self.trigger()
+        self._dirty = True
+        self._queue()
 
     async def async_stop(self) -> None:
         """Stop accepting work and await verified release of all native slots."""
@@ -201,6 +309,9 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         if self._worker and not self._worker.done():
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
+        if self._search and not self._search.done():
+            self._search.cancel()
+            await asyncio.gather(self._search, return_exceptions=True)
         await self.inverter.close()
         await self.async_shutdown()
 
