@@ -741,6 +741,48 @@ def evaluate_trusted_import_rates(
     return result
 
 
+def export_coverage(export_rates: Sequence[ExportRateInterval], start: datetime, end: datetime,
+                    now: datetime, export_source: RateSourceObservation | None) -> tuple[CoverageStatus, tuple[str, ...]]:
+    """Validate published export rates, provenance and coverage of the requested horizon."""
+    if not isinstance(export_rates, Sequence) or isinstance(export_rates, (str, bytes)):
+        return (CoverageStatus.INVALID, ("export rates must be a sequence",))
+    export_validation_issue = _validate_export_interval_sequence(export_rates)
+    if export_validation_issue:
+        return (CoverageStatus.INVALID, (export_validation_issue,))
+
+    export_freshness = _fresh(export_source, now, OCTOPUS_EXPORT_SOURCE_MAX_AGE, "export rate source")
+    if export_freshness:
+        return (CoverageStatus.UNAVAILABLE, (export_freshness,))
+
+    assert export_source is not None
+    provenance_issues: list[str] = []
+    if any(item.retrieval_source_entity_id != export_source.source for item in export_rates):
+        provenance_issues.append("export retrieval source does not match observation")
+    if any(item.retrieved_at != export_source.retrieved_at for item in export_rates):
+        provenance_issues.append("export retrieval timestamp does not match observation")
+    if provenance_issues:
+        return (CoverageStatus.INVALID, tuple(provenance_issues))
+
+    future_limit = now + MAXIMUM_SOURCE_FUTURE_SKEW
+    future_issues: list[str] = []
+    if any(item.source_revision_at > future_limit for item in export_rates):
+        future_issues.append("export rate source revision is in the future")
+    if any(item.retrieved_at > future_limit for item in export_rates):
+        future_issues.append("export rate retrieval is in the future")
+    if any(now - item.retrieved_at > OCTOPUS_EXPORT_SOURCE_MAX_AGE for item in export_rates):
+        future_issues.append("export rate interval provenance is stale")
+    if future_issues:
+        return (CoverageStatus.UNAVAILABLE, tuple(future_issues))
+
+    export_covered, export_issue = _coverage(export_rates, start, end)
+    if not export_covered:
+        return (
+            _coverage_status(export_issue),
+            (export_issue or "export coverage unavailable",),
+        )
+    return CoverageStatus.COMPLETE, ()
+
+
 def evaluate_cheap_windows(
     *,
     import_rates: Sequence[AdjustedRateInterval],
@@ -785,42 +827,9 @@ def evaluate_cheap_windows(
             trusted_import.coverage_status,
             issues=trusted_import.issues,
         )
-    if not isinstance(export_rates, Sequence) or isinstance(export_rates, (str, bytes)):
-        return CheapWindowResult(CoverageStatus.INVALID, issues=("export rates must be a sequence",))
-    export_validation_issue = _validate_export_interval_sequence(export_rates)
-    if export_validation_issue:
-        return CheapWindowResult(CoverageStatus.INVALID, issues=(export_validation_issue,))
-
-    export_freshness = _fresh(export_source, now, OCTOPUS_EXPORT_SOURCE_MAX_AGE, "export rate source")
-    if export_freshness:
-        return CheapWindowResult(CoverageStatus.UNAVAILABLE, issues=(export_freshness,))
-
-    assert export_source is not None
-    provenance_issues: list[str] = []
-    if any(item.retrieval_source_entity_id != export_source.source for item in export_rates):
-        provenance_issues.append("export retrieval source does not match observation")
-    if any(item.retrieved_at != export_source.retrieved_at for item in export_rates):
-        provenance_issues.append("export retrieval timestamp does not match observation")
-    if provenance_issues:
-        return CheapWindowResult(CoverageStatus.INVALID, issues=tuple(provenance_issues))
-
-    future_limit = now + MAXIMUM_SOURCE_FUTURE_SKEW
-    future_issues: list[str] = []
-    if any(item.source_revision_at > future_limit for item in export_rates):
-        future_issues.append("export rate source revision is in the future")
-    if any(item.retrieved_at > future_limit for item in export_rates):
-        future_issues.append("export rate retrieval is in the future")
-    if any(now - item.retrieved_at > OCTOPUS_EXPORT_SOURCE_MAX_AGE for item in export_rates):
-        future_issues.append("export rate interval provenance is stale")
-    if future_issues:
-        return CheapWindowResult(CoverageStatus.UNAVAILABLE, issues=tuple(future_issues))
-
-    export_covered, export_issue = _coverage(export_rates, start, end)
-    if not export_covered:
-        return CheapWindowResult(
-            _coverage_status(export_issue),
-            issues=(export_issue or "export coverage unavailable",),
-        )
+    status, issues = export_coverage(export_rates, start, end, now, export_source)
+    if status is not CoverageStatus.COMPLETE:
+        return CheapWindowResult(status, issues=issues)
 
     diagnostics: list[CheapWindowComponent] = []
     candidates: list[CheapWindowComponent] = []
@@ -1792,14 +1801,13 @@ async def _forecast_intervals(
     end: datetime,
     rates: Sequence[AdjustedRateInterval],
 ) -> tuple[ReserveInputInterval, ...]:
-    from homeassistant.components.forecast_solar.energy import async_get_solar_forecast
     from homeassistant.util import dt as dt_util
 
     zone = dt_util.get_time_zone(hass.config.time_zone)
     if zone is None:
         raise ValueError("Home Assistant timezone is invalid")
     load_items = forecast_load(now=start, horizon_end=end, timezone=zone)
-    solar_items = _solar_intervals(await async_get_solar_forecast(hass, config.solar.config_entry_id))
+    solar_items = await solar_forecast(hass, config.solar.config_entry_id)
     boundaries = {start, end}
     for items in (load_items, solar_items, rates):
         for item in items:
@@ -1822,6 +1830,13 @@ async def _forecast_intervals(
             rate.classification,
         ))
     return tuple(result)
+
+
+async def solar_forecast(hass: Any, entry_id: str) -> tuple[EnergyInterval, ...]:
+    """Read period energy from the configured Forecast.Solar installation."""
+    from homeassistant.components.forecast_solar.energy import async_get_solar_forecast
+
+    return _solar_intervals(await async_get_solar_forecast(hass, entry_id))
 
 
 def _solar_intervals(raw: Mapping[str, Any] | None) -> tuple[EnergyInterval, ...]:

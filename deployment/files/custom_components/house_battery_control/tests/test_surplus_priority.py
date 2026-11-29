@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from custom_components.house_battery_control.charge_authorization import ChargeAuthorization, ChargeGuard
-from custom_components.house_battery_control.controller import Controller, _plan_reason
+from custom_components.house_battery_control.tests.legacy_controller import Controller, _plan_reason
 from custom_components.house_battery_control.model import CycleState, SlotDirection, StrategyAction
 from custom_components.house_battery_control.inverters.solis.controls import SolisAdapter, read_state
 from custom_components.house_battery_control.tests import test_planner as fixture

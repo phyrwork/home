@@ -105,7 +105,12 @@ class ActionSensor(_SnapshotSensor):
         return {
             **super().extra_state_attributes,
             "reason": data.reason,
-            "cycle_state": data.cycle_state.value,
+            **({"accepted_schedule": [
+                {"start": leg.interval.start.isoformat(), "end": leg.interval.end.isoformat(),
+                 "forced_battery_power_kw": _float(leg.forced_battery_power), "target_energy_kwh": _float(leg.target_energy)}
+                for leg in data.accepted_schedule
+            ]} if data.accepted_schedule is not None else {}),
+            "cycle_state": data.cycle_state.value if data.cycle_state else None,
             "cycle_deadline": None if data.cycle_deadline is None else data.cycle_deadline.isoformat(),
             "charge_lease_deadline": None if data.charge_lease_deadline is None else data.charge_lease_deadline.isoformat(),
             **(data.charge_authorization or {}),

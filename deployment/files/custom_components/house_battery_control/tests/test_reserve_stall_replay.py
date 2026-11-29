@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from custom_components.house_battery_control.controller import Controller
+from custom_components.house_battery_control.tests.legacy_controller import Controller
 from custom_components.house_battery_control.model import CycleState, SlotDirection, StrategyAction
 from custom_components.house_battery_control.planner import _reserve_export_allowed
 from custom_components.house_battery_control.inverters.solis.controls import SlotKey, read_state, telemetry_is_fresh

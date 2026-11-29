@@ -28,7 +28,8 @@ class SolisInverter:
 
     def __init__(self, writer: SolisAdapter, capacity: Energy, reserve_soc: Decimal, *,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC),
-                 horizon: timedelta = INSTALLATION_HORIZON) -> None:
+                 horizon: timedelta = INSTALLATION_HORIZON,
+                 report: Callable[[datetime | None, str | None], None] | None = None) -> None:
         """Bind the commissioned equipment, installation horizon and clock."""
         if capacity <= 0 or not 0 <= reserve_soc <= 100 or horizon <= timedelta():
             raise ValueError("invalid Solis equipment or installation horizon")
@@ -37,6 +38,7 @@ class SolisInverter:
         self.reserve_soc = reserve_soc
         self.now = now
         self.horizon = horizon
+        self.report = report
         self._schedule: Schedule = ()
         self._completed: set[ScheduleInterval] = set()
         self._wake = asyncio.Event()
@@ -159,21 +161,24 @@ class SolisInverter:
         soc = exact_decimal(Fraction(energy) * 100 / Fraction(self.capacity))
         return SlotIntent(owner, direction, minute, end, current, soc, end)
 
-    def _segments(self, schedule: Schedule, state: SolisState) -> list[tuple[ScheduleInterval, SlotIntent]]:
+    def _segments(self, schedule: Schedule, state: SolisState) -> tuple[list[tuple[ScheduleInterval, SlotIntent]], str | None]:
         segments = []
+        issue = None
         for leg in schedule:
             try:
                 segment = self._segment(leg, state)
             except ValueError as error:
-                _LOGGER.warning("Cannot configure Solis interval %s: %s", leg.interval, error)
+                issue = f"Cannot configure Solis interval {leg.interval}: {error}"
+                _LOGGER.warning("%s", issue)
                 continue
             if segment is not None:
                 segments.append((leg, segment))
-        return segments
+        return segments, issue
 
     def configuration(self, schedule: Schedule, state: SolisState) -> tuple[_NativeIntent, ...]:
         """Prepare the earliest representable segments, retaining matching enabled slots."""
-        return self._allocate([segment for _, segment in self._segments(schedule, state)], state)
+        segments, _ = self._segments(schedule, state)
+        return self._allocate([segment for _, segment in segments], state)
 
     def _allocate(self, segments: list[SlotIntent], state: SolisState) -> tuple[_NativeIntent, ...]:
         config, zone = self.writer.config, self.writer.timezone
@@ -215,7 +220,14 @@ class SolisInverter:
         deadline = asyncio.get_running_loop().time() + 80
         await writer.refresh_pending(deadline=deadline)
         state = self._state()
-        segments = self._segments(tuple(leg for leg in self._schedule if leg not in self._completed), state)
+        issues = writer.control_issues(state)
+        problem = next((issue.message for issue in issues), None)
+        commissioned = writer.prerequisites_match(state, self.reserve_soc)
+        if not commissioned:
+            problem = problem or "commissioned Solis settings unavailable or changed"
+        if not self._fresh(state) or state.sampled_soc is None or state.sampled_voltage is None:
+            problem = problem or "fresh Solis telemetry unavailable"
+        segments, conversion_issue = self._segments(tuple(leg for leg in self._schedule if leg not in self._completed), state)
         if self._fresh(state) and state.sampled_soc is not None:
             for leg, segment in segments:
                 if leg.interval.start <= state.sample_time <= state.observed_at < leg.interval.end:
@@ -223,7 +235,10 @@ class SolisInverter:
                                else state.sampled_soc <= segment.target_soc)
                     if reached:
                         self._completed.add(leg)
-        native = self._allocate([segment for leg, segment in segments if leg not in self._completed], state)
+        native = () if not commissioned else self._allocate(
+            [segment for leg, segment in segments if leg not in self._completed], state)
+        if self.report and problem:
+            self.report(None, problem)
         wanted = {n.key: n for n in native}
         minute = _local_minute(state.observed_at, writer.timezone)
         conflicts = [
@@ -238,15 +253,17 @@ class SolisInverter:
             result = await writer.stop(self._last_stop, deadline=deadline, force=self._last_stop in self._uncertain_enables)
             if result.success:
                 self._uncertain_enables.discard(self._last_stop)
+            elif self.report:
+                self.report(None, result.message or str(result.outcome))
             return result.success
         if self._closing:
             return False
-        if (not self._fresh(state) or state.sampled_soc is None or state.sampled_voltage is None
-                or writer.control_issues(state) or not writer.prerequisites_match(state, self.reserve_soc)
-                or any(d.enabled is None for s in state.slots for d in (s.charge, s.discharge))):
+        if problem or any(d.enabled is None for s in state.slots for d in (s.charge, s.discharge)):
             return False
         change = writer.next_native_change(state, native)
         if change is None:
+            if self.report:
+                self.report(None if conversion_issue else state.observed_at, conversion_issue)
             return False
         result = await writer.apply(change, deadline=deadline)
         if change.target is True and result.outcome in {
@@ -255,6 +272,8 @@ class SolisInverter:
             self._uncertain_enables.update(
                 item.key for item in native if writer.config.direction(item.key).enable_entity_id == change.entity_id
             )
+        if self.report and not result.success:
+            self.report(None, result.message or str(result.outcome))
         return result.success
 
     async def _run(self) -> None:
@@ -267,7 +286,9 @@ class SolisInverter:
                     state = self._state()
                     if all(d.enabled is False for slot in state.slots for d in (slot.charge, slot.discharge)):
                         return
-            except Exception:
+            except Exception as exc:
+                if self.report:
+                    self.report(None, str(exc))
                 _LOGGER.exception("Solis schedule reconciliation failed")
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=5)

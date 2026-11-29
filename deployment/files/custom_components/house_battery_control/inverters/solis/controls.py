@@ -1172,7 +1172,9 @@ class SolisAdapter:
         try:
             from homeassistant.helpers.event import async_track_state_change_event
 
-            return async_track_state_change_event(self.hass, [entity_id], callback)
+            from homeassistant.core import callback as on_event_loop
+
+            return async_track_state_change_event(self.hass, [entity_id], on_event_loop(callback))
         except (AttributeError, TypeError):
             return lambda: None
 

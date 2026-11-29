@@ -1,0 +1,222 @@
+"""Exercise live planning through HA states, services and native Solis readback."""
+
+import asyncio
+import threading
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, patch
+
+from decimal import Decimal
+
+from homeassistant.core import ServiceCall
+
+from custom_components.house_battery_control import DOMAIN, async_setup
+from custom_components.house_battery_control.charge_authorization import ChargeAuthorization
+from custom_components.house_battery_control.controller import Controller
+from custom_components.house_battery_control.live_inputs import planning_request
+from custom_components.house_battery_control.model import ControllerHealth
+from custom_components.house_battery_control.planner import _solar_intervals
+from custom_components.house_battery_control.planners import TariffClassification
+from test_setup import config
+from test_solis import fixture
+
+START = datetime(2026, 11, 12, 5, 0, tzinfo=UTC)
+DISPATCH = "binary_sensor.test_intelligent_dispatching"
+
+
+def populate(hass, now, *, dynamic=False, half_hours=8):
+    settings = config()
+    solis, states = fixture()
+    states[solis.telemetry.device_timestamp_entity_id]["state"] = str(now.timestamp())
+    states[solis.persistent.inverter_time_entity_id]["state"] = now.isoformat()
+    states[solis.telemetry.state_of_charge_entity_id]["state"] = "10"
+    for entity, row in states.items():
+        hass.states.async_set(entity, row["state"], row["attributes"], timestamp=now.timestamp())
+    import_rates = []
+    export_rates = []
+    for index in range(half_hours):
+        left = now + timedelta(minutes=30 * index)
+        cheap = index == 0 or dynamic and index == 2
+        common = dict(start=left.isoformat(), end=(left + timedelta(minutes=30)).isoformat(),
+                      start_fold=0, end_fold=0, unit="GBP/kWh", source_day="current",
+                      source_revision_at=now.isoformat())
+        import_rates.append(dict(common, value_inc_vat=".07" if cheap else ".40",
+                                 classification=("BONUS_CHEAP" if dynamic else "STANDARD_CHEAP") if cheap else "NOT_CHEAP",
+                                 source="event.import_test", source_event="event.import_test", tariff="IMPORT",
+                                 event_min_rate=".07", event_unique_price_count=2, is_intelligent_adjusted=dynamic and cheap,
+                                 retrieval_source_entity_id=settings.tariff.import_rates_entity_id,
+                                 dispatch_source_entity_id=DISPATCH))
+        export_rates.append(dict(common, value_inc_vat=".12", retrieved_at=now.isoformat(),
+                                 source="event.export_test", source_event="event.export_test", tariff="EXPORT",
+                                 retrieval_source_entity_id=settings.tariff.export_rates_entity_id))
+    for entity, rates in ((settings.tariff.import_rates_entity_id, import_rates),
+                          (settings.tariff.export_rates_entity_id, export_rates)):
+        hass.states.async_set(entity, "available", dict(rates=rates, rate_source_entity_id=entity,
+                              rate_source_last_retrieved=now.isoformat(), dispatch_source_entity_id=DISPATCH,
+                              dispatch_source_last_retrieved=now.isoformat()))
+    dispatches = [dict(start=now.isoformat(), end=(now + timedelta(minutes=10)).isoformat()),
+                  dict(start=(now + timedelta(hours=1)).isoformat(), end=(now + timedelta(minutes=80)).isoformat())]
+    hass.states.async_set(DISPATCH, "on" if dynamic else "off", {"planned_dispatches": dispatches if dynamic else []})
+    return settings
+
+
+async def until(predicate):
+    async with asyncio.timeout(5):
+        while not predicate():
+            await asyncio.sleep(.005)
+
+
+def solar(now):
+    return _solar_intervals({"wh_hours": {(now + timedelta(hours=i)).isoformat(): 0 for i in range(5)}})
+
+
+def bind_clock(monkeypatch, start):
+    monkeypatch.setattr(Controller, "_now", staticmethod(lambda: start))
+    monkeypatch.setattr("custom_components.house_battery_control.controller.async_track_point_in_utc_time",
+                        lambda hass, callback, at: asyncio.get_running_loop().call_later(
+                            (at - start).total_seconds(), callback, at).cancel)
+
+
+async def test_live_setup_installs_withdraws_and_recovers(hass, monkeypatch):
+    bind_clock(monkeypatch, START)
+    hass.config.time_zone = "Europe/London"
+    settings = populate(hass, START)
+    writes = []
+
+    async def apply(call: ServiceCall):
+        entity = call.data["entity_id"]
+        value = {"turn_on": "on", "turn_off": "off"}.get(call.service, call.data.get("value"))
+        hass.states.async_set(entity, str(value), hass.states.get(entity).attributes, context=call.context, timestamp=START.timestamp())
+        writes.append((entity, value))
+
+    for domain, method in (("switch", "turn_on"), ("switch", "turn_off"),
+                           ("number", "set_value"), ("text", "set_value")):
+        hass.services.async_register(domain, method, apply)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(START)))
+    with patch("custom_components.house_battery_control.async_load_platform", AsyncMock()):
+        await async_setup(hass, {DOMAIN: settings})
+    ctrl = hass.data[DOMAIN]
+    enabled = settings.solis.slots[0].charge.enable_entity_id
+    try:
+        assert ctrl.data.last_error is None
+        assert ctrl.data.reserve_target_energy_kwh is not None
+        assert ctrl.inverter._schedule, ctrl.data
+        await until(lambda: hass.states.is_state(enabled, "on"))
+        await until(lambda: ctrl.data.schedule_confirmed_at is not None)
+        direction = settings.solis.slots[0].charge
+        assert hass.states.is_state(direction.time_entity_id, "05:00-05:15")
+        assert 10 < float(hass.states.get(direction.target_soc_entity_id).state) <= 100
+        import_id = settings.tariff.import_rates_entity_id
+        attributes = hass.states.get(import_id).attributes
+        hass.states.async_set(import_id, "unavailable")
+        await until(lambda: hass.states.is_state(enabled, "off"))
+        assert ctrl.data.health == ControllerHealth.DEGRADED
+        hass.states.async_set(import_id, "available", attributes)
+        await until(lambda: hass.states.is_state(enabled, "on"))
+        assert ctrl.data.health == ControllerHealth.HEALTHY
+    finally:
+        await ctrl.async_stop()
+    assert hass.states.is_state(enabled, "off") and writes[-1] == (enabled, "off")
+
+
+async def test_unlimited_dispatch_is_forecast_but_current_slot_needs_evidence(hass, freezer, monkeypatch):
+    now = START.replace(hour=17, minute=0)
+    freezer.move_to(now)
+    settings = populate(hass, now, dynamic=True)
+    ctrl = Controller(hass, settings)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(now)))
+    req = await planning_request(hass, settings, ctrl.inverter.observe(), ChargeAuthorization(now))
+    params = req.simulator_params
+    assert params.ev_charging_power == Decimal("7.4")
+    assert len(params.ev_charging_intervals) == 2
+    assert all(window.interval.start >= now + timedelta(hours=1) and not window.confirmed
+               for window in params.grid_charging_windows)
+    assert params.grid_charging_windows
+    assert params.forecast[0].import_tariff is TariffClassification.DYNAMIC_OFF_PEAK
+    for entity, value in ((settings.charge_guard.ev_power_entity_id, "7400"),
+                          (settings.charge_guard.intelligent_state_entity_id, "SMART_CONTROL_IN_PROGRESS"),
+                          (settings.charge_guard.dispatches_retrieved_entity_id, now.isoformat())):
+        hass.states.async_set(entity, value)
+    auth = ctrl._guard.observe(hass, settings.charge_guard, now)
+    req = await planning_request(hass, settings, ctrl.inverter.observe(), auth)
+    assert req.simulator_params.grid_charging_windows[0].confirmed
+
+
+async def test_tariff_withdrawn_during_search_never_installs_the_obsolete_result(hass, monkeypatch):
+    bind_clock(monkeypatch, START)
+    settings = populate(hass, START)
+    controller = Controller(hass, settings)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(START)))
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    plan = controller.planner.plan
+
+    def delayed(request):
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(5):
+            raise TimeoutError("test failed to deliver the tariff change")
+        return plan(request)
+
+    monkeypatch.setattr(controller.planner, "plan", delayed)
+    install = AsyncMock(wraps=controller.inverter.install)
+    monkeypatch.setattr(controller.inverter, "install", install)
+    start = asyncio.create_task(controller.async_start())
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        hass.states.async_set(settings.tariff.export_rates_entity_id, "unavailable")
+        await until(lambda: controller._dirty)
+        release.set()
+        await start
+        assert controller.data.health is ControllerHealth.DEGRADED
+        install.assert_awaited_once_with(())
+    finally:
+        release.set()
+        await controller.async_stop()
+
+
+def test_replanning_retains_an_active_lease_until_renewal_but_shortens_it_immediately():
+    from dataclasses import replace
+    from custom_components.house_battery_control.controller import _renewal_prefix
+    from custom_components.house_battery_control.planners import Energy, Interval, Power, ScheduleInterval
+
+    previous = ScheduleInterval(Interval(START, START + timedelta(minutes=15)), Power(Decimal(5)), Energy(Decimal(10)))
+    now = START + timedelta(minutes=1)
+    new = replace(previous, interval=Interval(now, now + timedelta(minutes=15)))
+    active, = _renewal_prefix((new,), (previous,), now)
+    assert active.interval.end == previous.interval.end
+    assert _renewal_prefix((new,), (previous,), START + timedelta(minutes=13)) == (new,)
+    shortened = replace(new, interval=Interval(now, now + timedelta(minutes=3)))
+    assert _renewal_prefix((shortened,), (previous,), now) == (shortened,)
+    assert _renewal_prefix((), (previous,), now) == ()
+
+
+async def test_midday_pv_preserves_export_and_shifts_charging_on_full_lookahead(hass, freezer, monkeypatch):
+    now = START.replace(hour=11)
+    freezer.move_to(now)
+    settings = populate(hass, now, dynamic=True, half_hours=28)
+    ctrl = Controller(hass, settings)
+    guard = settings.charge_guard
+    for entity, value in ((guard.ev_power_entity_id, "7400"), (guard.intelligent_state_entity_id, "SMART_CONTROL_IN_PROGRESS"),
+                          (guard.dispatches_retrieved_entity_id, now.isoformat())):
+        hass.states.async_set(entity, value)
+    amounts = []
+    for sunny_wh in (0, 8000):
+        pv = _solar_intervals({"wh_hours": {
+            (now + timedelta(minutes=30*i)).isoformat(): sunny_wh if i == 0 else 0 for i in range(25)
+        }})
+        monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast", AsyncMock(return_value=pv))
+        auth = ctrl._guard.observe(hass, guard, now)
+        req = await planning_request(hass, settings, ctrl.inverter.observe(), auth)
+        assert req.simulator_params.horizon.end == now + timedelta(hours=12)
+        assert sum(row.pv_generation for row in req.simulator_params.forecast) == Decimal(sunny_wh) / 1000
+        result = await hass.async_add_executor_job(ctrl.planner.plan, req)
+        early = [row for row in result.simulation if row.start.at < now + timedelta(minutes=30)]
+        later = [row for row in result.simulation if now + timedelta(hours=1) <= row.start.at < now + timedelta(minutes=90)]
+        amounts.append((sum(row.battery_charge for row in early), sum(row.grid_export for row in early),
+                        sum(row.battery_charge for row in later)))
+    dark, sunny = amounts
+    assert dark[0] > sunny[0]
+    assert sunny[1] > 0 and sunny[2] > 0
