@@ -10,7 +10,7 @@ import pytest
 
 from test_simulator import START, energy, power, request
 from planners import Efficiency, EnergyTargetRange, GridChargingWindow, Interval, Price
-from planners.search import SearchPlanner
+from planners.search import StateSpacePlanner
 
 
 def small_request(offset: int):
@@ -79,7 +79,7 @@ def test_optimizer_matches_all_target_paths(offset: int) -> None:
     for i, row in enumerate(rows):
         paths = [(future, prefix + cost) for (stored, prefix), action in product(paths, choices)
                  for future, cost in (settle(req, row, i, stored, action),)]
-    answer = SearchPlanner().search(req)
+    answer = StateSpacePlanner().search(req)
     assert answer.cost == answer.lower_bound == min(cost for _, cost in paths)
     stored, total = initial, Fraction(0)
     for i, row in enumerate(rows):
@@ -141,7 +141,7 @@ def test_day_with_short_export_opportunity_certified_from_initial_path() -> None
             replace(template, interval=Interval(opening, horizon.end), export_price=Price(Decimal(1))))
     params = replace(req.simulator_params, horizon=horizon, forecast=rows)
     req = replace(req, simulator_params=params, battery_policy=replace(req.battery_policy, cycle_cost=Price(Decimal(0))))
-    report = SearchPlanner().search(req)
+    report = StateSpacePlanner().search(req)
     assert report.cost == -Fraction(4 * 4, 60)
     assert report.reached_states == 1
     assert all(row.forced_battery_power is None for row in report.result.schedule[:-4])
@@ -150,8 +150,8 @@ def test_day_with_short_export_opportunity_certified_from_initial_path() -> None
 @pytest.mark.parametrize("width", ["0.002", "0.02", "2", "101"])
 def test_bucket_bounds_contain_exact_minimum(width: str) -> None:
     req = small_request(23)
-    exact = SearchPlanner().search(req)
-    bucketed = SearchPlanner(energy_step=energy(width)).search(req)
+    exact = StateSpacePlanner().search(req)
+    bucketed = StateSpacePlanner(energy_step=energy(width)).search(req)
     assert bucketed.lower_bound <= exact.cost <= bucketed.cost
     assert bucketed.gap >= bucketed.cost - exact.cost
 
@@ -159,7 +159,7 @@ def test_bucket_bounds_contain_exact_minimum(width: str) -> None:
 @pytest.mark.parametrize("width", ["0", "-1", "-Infinity", "NaN", "Infinity"])
 def test_invalid_energy_step(width: str) -> None:
     with pytest.raises(ValueError):
-        SearchPlanner(energy_step=energy(width))
+        StateSpacePlanner(energy_step=energy(width))
 
 
 def test_dropped_states_leave_an_open_optimality_gap() -> None:
@@ -173,6 +173,6 @@ def test_dropped_states_leave_an_open_optimality_gap() -> None:
     horizon = Interval(START, rows[-1].interval.end)
     req = replace(req, simulator_params=replace(params, horizon=horizon, forecast=rows,
                   grid_charging_windows=(GridChargingWindow(horizon, True),)))
-    result = SearchPlanner(energy_step=energy("2")).search(req)
+    result = StateSpacePlanner(energy_step=energy("2")).search(req)
     assert result.gap > 0
-    assert result.lower_bound <= SearchPlanner().search(req).cost <= result.cost
+    assert result.lower_bound <= StateSpacePlanner().search(req).cost <= result.cost

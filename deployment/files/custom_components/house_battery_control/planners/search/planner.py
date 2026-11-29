@@ -37,7 +37,7 @@ class SearchReport:
         return self.cost - self.lower_bound
 
 
-class SearchPlanner:
+class StateSpacePlanner:
     """Optimise one forecast with unforced, maximum charge and maximum discharge controls."""
 
     def __init__(self, *, domain: ControlDomain | None = None, energy_step: Energy | None = None) -> None:

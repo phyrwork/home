@@ -12,7 +12,7 @@ from itertools import pairwise
 from math import ceil
 
 from recorder_history import FIXTURE, History, load_history
-from recorder_replay import BIN, PEAK, Energy, ForecastInterval, HeuristicPlanner, Interval, Price, SearchPlanner, run
+from recorder_replay import BIN, PEAK, Energy, ForecastInterval, RelaxationPlanner, Interval, Price, StateSpacePlanner, run
 
 
 def physical_trace(history: History, start: datetime, end: datetime) -> dict[datetime, tuple[ForecastInterval, ...]]:
@@ -53,8 +53,8 @@ def main() -> None:
     parser.add_argument("end", type=datetime.fromisoformat)
     args = parser.parse_args()
     history = load_history(FIXTURE.with_name("continuous.json.gz"))
-    planners = {"legacy": "legacy", "heuristic": HeuristicPlanner(allow_uncertified=True),
-                "search": SearchPlanner(energy_step=Energy(Decimal(".321536")))}
+    planners = {"legacy": "legacy", "heuristic": RelaxationPlanner(),
+                "search": StateSpacePlanner(energy_step=Energy(Decimal(".321536")))}
     writer = csv.writer(sys.stdout)
     writer.writerow(("at", "import_gbp", "export_gbp", "wear_gbp", "battery_kwh"))
     writer.writerow((args.start.isoformat(), 0, 0, 0, history.rows[args.start].opening))

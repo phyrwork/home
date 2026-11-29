@@ -2,12 +2,12 @@
 
 from ..reference import ControlDomain
 from .planner import (
-    SearchPlanner,
+    StateSpacePlanner,
     SearchReport,
 )
 
 __all__ = [
     "ControlDomain",
-    "SearchPlanner",
+    "StateSpacePlanner",
     "SearchReport",
 ]

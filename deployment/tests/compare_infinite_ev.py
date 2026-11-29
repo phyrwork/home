@@ -9,7 +9,7 @@ import subprocess
 import sys
 from time import perf_counter
 
-from custom_components.house_battery_control.planners import Energy, HeuristicPlanner, SearchPlanner
+from custom_components.house_battery_control.planners import Energy, RelaxationPlanner, StateSpacePlanner
 from planner_backtest import HOUSE
 from recorder_comparison import FIXED
 from recorder_history import load_history
@@ -22,8 +22,8 @@ def measure(window: str, name: str) -> dict:
     start, end = FIXED[window]
     planners = {
         "legacy": "legacy",
-        "heuristic": HeuristicPlanner(),
-        "search": SearchPlanner(energy_step=Energy(HOUSE.battery_capacity / Decimal(100))),
+        "heuristic": RelaxationPlanner(),
+        "search": StateSpacePlanner(energy_step=Energy(HOUSE.battery_capacity / Decimal(100))),
     }
     clock = perf_counter()
     result = run(history, start, end, "infinite_ev", planner=planners[name], external_events_only=True)

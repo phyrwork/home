@@ -80,4 +80,4 @@ done
 deployment/.venv/bin/python deployment/tests/continuous_scores.py /tmp/legacy.csv /tmp/heuristic.csv
 ```
 
-Use `search` for 0.321536 kWh energy buckets and `infinite_ev` for unlimited EV demand. The heuristic explicitly accepts feasible schedules with an outstanding optimality gap. All three follow their public planning entry point.
+Use `search` for 0.321536 kWh energy buckets and `infinite_ev` for unlimited EV demand. The heuristic returns its best feasible schedule even with an outstanding optimality gap. All three follow their public planning entry point.

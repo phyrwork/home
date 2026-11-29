@@ -13,7 +13,7 @@ from custom_components.house_battery_control.planners import (
     Observation, Planner, PlanningRequest, SimulatedInterval, SimulationState, Simulator,
     SimulatorParams, State,
 )
-from custom_components.house_battery_control.planners.search import SearchPlanner
+from custom_components.house_battery_control.planners.search import StateSpacePlanner
 from planner_backtest import (
     CHARGER, CHEAP, DYNAMIC, EV, HOUSE, HOUSE_CAPACITY, OVERNIGHT, PEAK, PEAK_PRICE, PLANNER,
     POLICY, Score, TerminalTarget, history_slots, score,
@@ -140,7 +140,7 @@ def test_ev_information(visit: Visit) -> None:
     history = [slot.forecast for slot in history_slots("2026-10-30", START, END + timedelta(hours=12))]
     physical = []
     for model in EVChargeLimit:
-        for name, planner in (("legacy", PLANNER), ("search", SearchPlanner())):
+        for name, planner in (("legacy", PLANNER), ("search", StateSpacePlanner())):
             value, count, ev_ac = run(planner, model, visit, history)
             physical.append((count, ev_ac.quantize(D(".000001"))))
             print(f"EV {visit.hour}h {visit.soc}% {model.value} {name} net={value.net:.4f} "

@@ -546,9 +546,9 @@ def test_high_precision_capacity_survives_hold_and_tiny_discharge() -> None:
     discharged = simulator.step(initial, ScheduleInterval(params.horizon, power("-1e-30"), energy("1")))
     assert all(row.end.battery_energy <= row.start.battery_energy <= capacity for row in discharged)
 
-    from planners.search import SearchPlanner
+    from planners.search import StateSpacePlanner
     req = replace(base, simulator_params=params, state=replace(base.state, battery_energy=Observation(capacity, START)))
-    result = SearchPlanner().plan(req)
+    result = StateSpacePlanner().plan(req)
     assert result.simulation[-1].end.at == params.horizon.end
 
 

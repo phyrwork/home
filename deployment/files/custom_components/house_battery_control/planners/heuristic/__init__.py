@@ -1,11 +1,11 @@
 """Simulator-backed heuristic search."""
 
 from .planner import (
-    HeuristicPlanner,
+    RelaxationPlanner,
     SearchReport,
 )
 
 __all__ = [
-    "HeuristicPlanner",
+    "RelaxationPlanner",
     "SearchReport",
 ]

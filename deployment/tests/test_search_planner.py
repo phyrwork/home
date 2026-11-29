@@ -1,4 +1,4 @@
-"""End-to-end operating-cost, service and certificate checks for SearchPlanner."""
+"""End-to-end operating-cost, service and certificate checks for StateSpacePlanner."""
 
 from dataclasses import replace
 from decimal import Decimal
@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files/custom_compo
 try:
     from planners import Efficiency, GridChargingWindow, Price
     from planners.reference import ControlDomain
-    from planners.search import SearchPlanner
+    from planners.search import StateSpacePlanner
 finally:
     sys.path.pop(0)
 
@@ -32,7 +32,7 @@ def test_unrestricted_vs_finite_signed_export_and_reserve() -> None:
     req = replace(req, simulator_params=params,
                   battery_policy=replace(req.battery_policy, reserve_margin=energy("3.03"),
                                          cycle_cost=Price(Decimal(".1"))))
-    search = SearchPlanner().search(req)
+    search = StateSpacePlanner().search(req)
     assert search.cost == search.lower_bound
     assert search.cost == Fraction("-.36")  # 0.9 kWh available above rounded 4.1 kWh reserve.
     for leg in search.result.schedule:
@@ -43,7 +43,7 @@ def test_unrestricted_vs_finite_signed_export_and_reserve() -> None:
     assert search.result.schedule[-1].interval.end == params.horizon.end
 
     unforced = ControlDomain((params.horizon.start, params.horizon.end), (None,), (), ())
-    finite = SearchPlanner(domain=unforced)
+    finite = StateSpacePlanner(domain=unforced)
     reference = finite.search(req)
     assert reference.domain != search.domain
     assert reference.cost == reference.lower_bound == 0 and reference.gap == 0
@@ -63,7 +63,7 @@ def test_zero_terminal_reward_lets_value_of_morning_demand_emerge() -> None:
     params = replace(req.simulator_params, battery_parameters=battery, grid_charging_windows=(GridChargingWindow(half, True),))
     req = replace(req, state=replace(req.state, battery_energy=replace(req.state.battery_energy, value=battery.minimum_energy)),
                   battery_policy=replace(req.battery_policy, cycle_cost=Price(Decimal("0"))))
-    planner = SearchPlanner()
+    planner = StateSpacePlanner()
     short = planner.search(replace(req, simulator_params=replace(params, horizon=half, forecast=(cheap,))))
     assert short.cost == 0
     assert short.result.simulation[-1].end.battery_energy == battery.minimum_energy
@@ -74,7 +74,7 @@ def test_zero_terminal_reward_lets_value_of_morning_demand_emerge() -> None:
 
 def test_minute_optimum_is_certified_with_no_opt_in() -> None:
     req = request()
-    planner = SearchPlanner()
+    planner = StateSpacePlanner()
     report = planner.search(req)
     assert report.gap == 0
     assert report.lower_bound == report.cost
@@ -89,7 +89,7 @@ def test_replanning_uses_only_current_inputs(monkeypatch: pytest.MonkeyPatch) ->
         pytest.fail("Independent search invoked the legacy planner")
 
     monkeypatch.setattr(LegacyPlanner, "plan", unexpected_legacy_call)
-    planner = SearchPlanner()
+    planner = StateSpacePlanner()
     req = request()
     first = planner.plan(req)
     assert first.state is None
@@ -143,7 +143,7 @@ def test_rescaling_tariffs_and_wear_preserves_optimum() -> None:
                   battery_policy=replace(req.battery_policy, reserve_margin=energy("2")),
                   simulator_params=replace(params, forecast=(cheap, later),
                                            grid_charging_windows=(GridChargingWindow(cheap.interval, True),)))
-    planner = SearchPlanner()
+    planner = StateSpacePlanner()
     result = planner.search(req)
     assert result.gap == 0
 

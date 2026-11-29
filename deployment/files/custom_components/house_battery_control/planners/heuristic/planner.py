@@ -7,7 +7,6 @@ from fractions import Fraction
 
 from .bounds import operating_lower_bound
 from .certificate import certified_relaxation_bound
-from ..errors import PlanningRequestError
 from ..operating_cost import OperatingCost
 from .refinement import refine
 from ..reference import ControlDomain, ReferencePlanner
@@ -46,19 +45,18 @@ class SearchReport:
         return None if self.lower_bound is None else self.cost - self.lower_bound
 
 
-class HeuristicPlanner:
+class RelaxationPlanner:
     """Minimise operating cost over a finite command domain or search unrestricted controls.
 
     With a domain, all command segmentations are considered. Without one,
     search a continuous-energy relaxation, construct installable controls,
-    and compare replayed incumbents. Uncertified results require opt-in.
+    and compare replayed incumbents.
     """
 
     def __init__(
         self,
         *,
         domain: ControlDomain | None = None,
-        allow_uncertified: bool = False,
         max_cost_gap: Fraction = Fraction(0),
         refinement_edges: int = 120,
         local_search_intervals: int = 8,
@@ -67,8 +65,7 @@ class HeuristicPlanner:
 
         Args:
             domain: Finite command menu to search exhaustively, if supplied.
-            allow_uncertified: Accept a replayed plan with any remaining gap.
-            max_cost_gap: Largest certified operating-cost gap acceptable in GBP.
+            max_cost_gap: Stop refining once the remaining gap is within this amount in GBP.
             refinement_edges: Simulator evaluations available for graph refinement.
             local_search_intervals: Leading command intervals to revisit using complete replays.
         """
@@ -78,14 +75,10 @@ class HeuristicPlanner:
         self._refinement_edges = refinement_edges
         self._local_search_intervals = local_search_intervals
         self._reference = ReferencePlanner(domain) if domain is not None else None
-        self._allow_uncertified = allow_uncertified
 
     def plan(self, request: PlanningRequest[None]) -> PlanningResult[None]:
-        """Return the chosen plan under the configured certificate requirement."""
-        report = self.search(request)
-        if not self._allow_uncertified and (report.gap is None or report.gap > self._max_cost_gap):
-            raise PlanningRequestError("unrestricted minimum unproved; search() exposes the incumbent and certificate")
-        return report.result
+        """Return the cheapest feasible schedule found."""
+        return self.search(request).result
 
     def search(self, request: PlanningRequest[None]) -> SearchReport:
         """Return the cheapest verified witness found, with its certificate scope."""

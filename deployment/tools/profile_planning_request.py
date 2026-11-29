@@ -13,7 +13,7 @@ import tracemalloc
 from types import FrameType
 
 from custom_components.house_battery_control.planners import Interval, Observation, PlanningRequest, State
-from custom_components.house_battery_control.planners.search import SearchPlanner
+from custom_components.house_battery_control.planners.search import StateSpacePlanner
 from profile_backtests import limit_reached, print_measurement
 from planner_backtest import POLICY
 from recorder_history import load_history
@@ -86,7 +86,7 @@ def solve(request: PlanningRequest[None], minutes: int, snapshot_seconds: float 
         signal.signal(signal.SIGALRM, sample_allocations)
         signal.setitimer(signal.ITIMER_REAL, snapshot_seconds)
     start = time.monotonic()
-    result = SearchPlanner().search(request)
+    result = StateSpacePlanner().search(request)
     print(json.dumps({"opening_kwh": str(request.state.battery_energy.value), "horizon_minutes": minutes,
                       "solve_seconds": round(time.monotonic() - start, 4),
                       "cost_gbp": float(result.cost), "schedule_intervals": len(result.result.schedule),

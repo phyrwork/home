@@ -20,10 +20,10 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Callable, Iterator, Literal
 
 from custom_components.house_battery_control.planners import (
-    HeuristicPlanner, Energy, EVChargeLimit, EVState, ForecastInterval, GridChargingWindow, Interval, Observation,
+    RelaxationPlanner, Energy, EVChargeLimit, EVState, ForecastInterval, GridChargingWindow, Interval, Observation,
     PlanningRequest, Price, Schedule, ScheduleInterval, SimulationState, Simulator, SimulatorParams, State,
 )
-from custom_components.house_battery_control.planners.search import SearchPlanner
+from custom_components.house_battery_control.planners.search import StateSpacePlanner
 from planner_backtest import CHARGER, CHEAP, DYNAMIC, EV, HOUSE, OVERNIGHT, PEAK, PEAK_PRICE, PLANNER, POLICY
 
 if TYPE_CHECKING:
@@ -177,7 +177,7 @@ def applied_controls(schedule: Schedule, now: datetime, external: datetime, *, e
 
 
 def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
-        planner: Literal["legacy"] | SearchPlanner | HeuristicPlanner | None = None,
+        planner: Literal["legacy"] | StateSpacePlanner | RelaxationPlanner | None = None,
         external_events_only: bool = False,
         physical: dict[datetime, tuple[ForecastInterval, ...]] | None = None,
         checkpoint: Callable[[datetime, Decimal, Decimal, Decimal, Decimal], None] | None = None,
@@ -210,7 +210,7 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
         check += BIN
 
     if planner is None:
-        planner = "legacy" if scheme == "legacy" else SearchPlanner()
+        planner = "legacy" if scheme == "legacy" else StateSpacePlanner()
     search = None if planner == "legacy" else planner
     certificates = Certificates() if search is not None and not use_plan else None
     opening = history.rows[start].opening

@@ -17,7 +17,7 @@ from custom_components.house_battery_control.planners import (
     SimulationState, Simulator, SimulatorParams, State, TariffClassification,
 )
 from custom_components.house_battery_control.planners.legacy import CycleMemory
-from custom_components.house_battery_control.planners.search import SearchPlanner
+from custom_components.house_battery_control.planners.search import StateSpacePlanner
 from planner_backtest import EV, DYNAMIC, OVERNIGHT, PEAK, PLANNER, HistoricalSlot, Score, TerminalTarget, history_slots, score
 
 D = Decimal
@@ -91,7 +91,7 @@ def compare(name: str, target: TerminalTarget, legacy: Score, search: Score,
 
 
 def timed_planners() -> tuple[TimedPlanner[CycleMemory], TimedPlanner[None]]:
-    search = SearchPlanner()
+    search = StateSpacePlanner()
     return TimedPlanner(PLANNER), TimedPlanner(search)
 
 
@@ -389,7 +389,7 @@ def test_static_boundary_rate_repricing() -> None:
     assert len(changed) == 11
     assert all(row.forecast.import_price == D(".066") and row.forecast.import_tariff is OVERNIGHT
                for row in changed)
-    for planner in (PLANNER, SearchPlanner()):
+    for planner in (PLANNER, StateSpacePlanner()):
         rows, params, policy = historical_trace(planner, original, D("97.49397"), target)
         original_score = score(rows, params, policy, target)
         corrected_params = replace(params, forecast=tuple(slot.forecast for slot in corrected))
