@@ -35,7 +35,7 @@ from custom_components.house_battery_control.model import (
     StrategyAction,
 )
 from custom_components.house_battery_control.planner import CheapClassification, Plan
-from custom_components.house_battery_control.solis import (
+from custom_components.house_battery_control.inverters.solis.controls import (
     SlotKey,
     SolisState,
     WriteOutcome,

@@ -8,12 +8,15 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, time, timedelta, timezone as dt_timezone, tzinfo
-from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
+from math import ceil
 from enum import Enum
 from types import MappingProxyType
 from typing import Any
 
-from .model import (
+from ...planners.numeric import exact_decimal
+from ...model import (
     ControllerHealth,
     FULL_SOC_PERCENT,
     LogicalIntent,
@@ -336,6 +339,11 @@ class SolisState:
     issues: tuple[SolisIssue, ...]
     observed_at: datetime
     controls_reported_at: datetime | None = None
+    sampled_soc: Decimal | None = None
+    sampled_voltage: Decimal | None = None
+    sample_time: datetime | None = None
+    charge_limit: ObservedCapability | None = None
+    discharge_limit: ObservedCapability | None = None
 
     def direction(self, key: "SlotKey") -> SolisDirectionState:
         slot = self.slots[key.physical_slot - 1]
@@ -366,6 +374,9 @@ class _Reader:
         self.issues: list[SolisIssue] = []
         self.revisions: dict[str, Revision] = {}
         self.control_reports: list[datetime] = []
+        self.sampled_soc: Decimal | None = None
+        self.sampled_voltage: Decimal | None = None
+        self.sample_time: datetime | None = None
 
     def read(self) -> SolisState:
         telemetry = self._telemetry()
@@ -395,12 +406,14 @@ class _Reader:
             ControllerHealth.HEALTHY if complete and not self.issues else ControllerHealth.DEGRADED,
             telemetry, persistent, capabilities, slots, MappingProxyType(dict(self.revisions)),
             tuple(self.issues), self.now, min(self.control_reports, default=None),
+            self.sampled_soc, self.sampled_voltage, self.sample_time, charge, discharge,
         )
 
     def _telemetry(self) -> SolisTelemetry | None:
         source = self.config.telemetry
         soc = self._number(source.state_of_charge_entity_id, "SOC")
-        self._observation(self._state(source.state_of_charge_entity_id), source.state_of_charge_entity_id, "SOC")
+        soc_state = self._state(source.state_of_charge_entity_id)
+        self._observation(soc_state, source.state_of_charge_entity_id, "SOC")
         if soc is not None and not Decimal(0) <= soc <= Decimal(FULL_SOC_PERCENT):
             self._issue("soc_out_of_range", source.state_of_charge_entity_id, "SOC must be between 0 and 100 percent")
             soc = None
@@ -434,6 +447,11 @@ class _Reader:
                 self._issue("device_timestamp_future", source.device_timestamp_entity_id, "device timestamp is too far in the future")
             elif age > MAXIMUM_TELEMETRY_AGE:
                 self._issue("device_timestamp_stale", source.device_timestamp_entity_id, "device timestamp is stale")
+        soc_updated = _updated(soc_state)
+        voltage_updated = _updated(voltage_state)
+        self.sampled_soc = soc if soc_updated is not None and soc_updated <= self.now else None
+        self.sampled_voltage = voltage if voltage_updated is not None and voltage_updated <= self.now else None
+        self.sample_time = timestamp
         if None in (soc, power, voltage, timestamp):
             return None
         return SolisTelemetry(soc, power, voltage, timestamp)  # type: ignore[arg-type]
@@ -851,6 +869,12 @@ class SolisAdapter:
                 ):
                     return None
 
+        return self.next_native_change(state, native)
+
+    def next_native_change(
+        self, state: SolisState, native: tuple[_NativeIntent, ...],
+    ) -> SolisChange | None:
+        """Prepare disabled slots and enable them after conflict and prerequisite checks."""
         for item in native:
             direction = state.direction(item.key)
             if direction.enabled:
@@ -1366,9 +1390,9 @@ def _local_minute(value: datetime, timezone: tzinfo) -> int:
 def _quantize(target: Decimal, capability: ObservedCapability) -> Decimal:
     if not target.is_finite():
         raise ValueError("Solis number target must be finite")
-    result = capability.minimum + (
-        (max(target, capability.minimum) - capability.minimum) / capability.step
-    ).to_integral_value(rounding=ROUND_CEILING) * capability.step
+    minimum, step = Fraction(capability.minimum), Fraction(capability.step)
+    index = max(0, ceil((Fraction(target) - minimum) / step))
+    result = exact_decimal(minimum + index * step)
     if result > capability.maximum:
         raise ValueError("Solis number target exceeds its observed capability")
     return result

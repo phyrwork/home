@@ -29,7 +29,7 @@ from .model import (
     StrategyAction,
 )
 from .planner import RESERVE_SOC_UNCERTAINTY_PERCENT, Plan, build_plan
-from .solis import (
+from .inverters.solis.controls import (
     SlotKey,
     SolisAdapter,
     SolisChange,

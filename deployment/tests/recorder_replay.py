@@ -216,7 +216,7 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
     opening = history.rows[start].opening
     state = SimulationState(start, Energy(opening), None, None)
     revisions = sorted(history.revisions(start, end))
-    installed = previous = first_power = None
+    previous = first_power = None
     imports = revenue = wear = ev_load = pre_export = pre_charge = Decimal(0)
     minimum, decisions = opening, 0
     controls = []
@@ -230,8 +230,7 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
             static_starts.append((now, state.battery_energy))
         params, ev = planning_inputs(history, now, scheme)
         observation_at = history.rows[start].opening_at if decisions == 0 else now
-        request = PlanningRequest(params, State(Observation(state.battery_energy, observation_at),
-                                                Observation(installed, now)), ev, POLICY, previous)
+        request = PlanningRequest(params, State(Observation(state.battery_energy, observation_at)), ev, POLICY, previous)
         clock = perf_counter()
         if search is None:
             previous = PLANNER.plan(request)
@@ -258,8 +257,7 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
         windows = (GridChargingWindow(interval, True),) if is_static(at) or history.authorized(now) else ()
         simulator = Simulator(SimulatorParams(interval, HOUSE, site, windows, None, CHARGER, ()))
         for command in applied_controls(previous.schedule, now, external, external_events_only=external_events_only):
-            installed = command.forced_battery_power
-            controls.append((command.interval.start, command.interval.end, installed, command.target_energy))
+            controls.append((command.interval.start, command.interval.end, command.forced_battery_power, command.target_energy))
             for step in simulator.transitions(state, command):
                 state = step.end
                 minimum = min(minimum, state.battery_energy)

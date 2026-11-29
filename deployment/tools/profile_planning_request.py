@@ -44,7 +44,7 @@ def main() -> None:
     params, ev = planning_inputs(history, args.start, args.scheme)
     end = args.start + timedelta(minutes=args.minutes)
     params = replace(params, horizon=Interval(args.start, end))
-    state = State(Observation(row.opening, row.opening_at), Observation(None, args.start))
+    state = State(Observation(row.opening, row.opening_at))
     request = PlanningRequest(params, state, ev, POLICY)
     if args.isolate_solver:
         context = multiprocessing.get_context("spawn")

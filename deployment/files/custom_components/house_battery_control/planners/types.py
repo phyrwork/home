@@ -9,6 +9,8 @@ from enum import Enum
 from fractions import Fraction
 from typing import Generic, NewType, TypeAlias, TypeVar
 
+from .numeric import exact_decimal
+
 T = TypeVar("T")
 PlanningStateT = TypeVar("PlanningStateT")
 
@@ -50,22 +52,13 @@ class State:
     battery_energy: Observation[Energy]
     """Stored energy in the house battery."""
 
-    forced_battery_power: Observation[Power | None]
-    """Installed forced power. Positive means charge, negative discharge, and None unforced."""
-
     def __post_init__(self) -> None:
-        """Validate stored energy and the installed power setting."""
+        """Validate observed stored energy."""
         energy = self.battery_energy.value
         if not isinstance(energy, Decimal):
             raise TypeError("battery_energy must be a Decimal")
         if not energy.is_finite() or energy < 0:
             raise ValueError("battery_energy must be finite and non-negative")
-        power = self.forced_battery_power.value
-        if power is not None:
-            if not isinstance(power, Decimal):
-                raise TypeError("forced_battery_power must be a Decimal")
-            if not power.is_finite():
-                raise ValueError("forced_battery_power must be finite")
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,13 +112,13 @@ class EnergyTargetRange:
     def at_least(self, floor: Energy) -> Energy | None:
         """Return the smallest installable target meeting the floor, if any."""
         steps = max(0, -((Fraction(self.minimum) - Fraction(floor)) // Fraction(self.step)))
-        target = Energy(self.minimum + steps * self.step)
+        target = Energy(exact_decimal(Fraction(self.minimum) + steps * Fraction(self.step)))
         return target if target <= self.maximum else None
 
     def at_most(self, ceiling: Energy) -> Energy | None:
         """Return the largest installable target meeting the ceiling, if any."""
         steps = (Fraction(min(ceiling, self.maximum)) - Fraction(self.minimum)) // Fraction(self.step)
-        return Energy(self.minimum + steps * self.step) if steps >= 0 else None
+        return Energy(exact_decimal(Fraction(self.minimum) + steps * Fraction(self.step))) if steps >= 0 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -516,7 +509,7 @@ class ScheduleInterval:
 
 
 Schedule: TypeAlias = tuple[ScheduleInterval, ...]
-"""Ordered, contiguous battery-control intervals."""
+"""Ordered battery-control intervals. A planning result covers its horizon contiguously."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -667,17 +660,10 @@ class PlanningRequest(Generic[PlanningStateT]):
         if self.ev_state is not None and params.ev_parameters is not None:
             if self.ev_state.battery_energy > params.ev_parameters.battery_capacity:
                 raise ValueError("EV battery energy exceeds battery capacity")
-        if max(self.state.battery_energy.at, self.state.forced_battery_power.at) > params.horizon.start:
+        if self.state.battery_energy.at > params.horizon.start:
             raise ValueError("state observation must not be after planning time")
         if self.state.battery_energy.value > params.battery_parameters.battery_capacity:
             raise ValueError("state battery energy must not exceed capacity")
-        power = self.state.forced_battery_power.value
-        if power is not None and not (
-            -params.battery_parameters.maximum_discharge_power
-            <= power
-            <= params.battery_parameters.maximum_charge_power
-        ):
-            raise ValueError("installed forced battery power exceeds equipment limits")
 
 
 def _validate_interval_sequence(

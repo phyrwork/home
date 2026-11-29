@@ -81,7 +81,7 @@ def run(planner: Planner, model: EVChargeLimit, visit: Visit, history: list[Fore
         ) -> tuple[Score, int, Energy]:
     """Replay first actions against the same finite EV, prices and site demand."""
     state = SimulationState(START, Energy(HOUSE_CAPACITY * D(".75")), None, None)
-    installed = previous = None
+    previous = None
     realised: list[SimulatedInterval] = []
     tariffs = []
     qualified = 0
@@ -111,11 +111,10 @@ def run(planner: Planner, model: EVChargeLimit, visit: Visit, history: list[Fore
             lookahead = history[i:i + 24]
             assert len(lookahead) == 24, "missing post-cutoff forecast coverage"
             params, ev = forecast_request(lookahead, now, state, connected, active, drawing, model)
-            req = PlanningRequest(params, State(Observation(state.battery_energy, now), Observation(installed, now)),
+            req = PlanningRequest(params, State(Observation(state.battery_energy, now)),
                                   ev, POLICY, previous)
             previous = planner.plan(req)
             command = previous.schedule[0]
-            installed = command.forced_battery_power
             stop = min(command.interval.end, interval.end)
             for step in physical.transitions(state, replace(command, interval=Interval(now, stop))):
                 realised.append(step)

@@ -50,11 +50,7 @@ def compare_decision(
     # Both original replays inject a reserve. Encode that same floor with
     # zero net load rather than inventing an unrecorded household forecast.
     policy = BatteryPolicy(Energy(reserve - config.minimum_energy_kwh), Price(Decimal(".0165")))
-    installed = None
-    if previous:
-        installed = next((leg.forced_battery_power for leg in previous.schedule
-                          if leg.interval.start <= now < leg.interval.end), None)
-    request = PlanningRequest(params, State(Observation(stored, sample), Observation(installed, now)),
+    request = PlanningRequest(params, State(Observation(stored, sample)),
                               None, policy, previous)
     decision = first_decision(request, duration)
     assert plan.issue is None and plan.intent is not None

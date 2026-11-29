@@ -12,7 +12,7 @@ from custom_components.house_battery_control.charge_authorization import (
 )
 from custom_components.house_battery_control.controller import Controller
 from custom_components.house_battery_control.model import SlotDirection, StrategyAction
-from custom_components.house_battery_control.solis import NativeSchedule, SlotKey
+from custom_components.house_battery_control.inverters.solis.controls import NativeSchedule, SlotKey
 from custom_components.house_battery_control.tests.test_controller import (
     adapter, config, observation, plan,
 )

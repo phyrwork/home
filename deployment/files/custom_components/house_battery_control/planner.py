@@ -7,9 +7,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from math import gcd, lcm
 from typing import Any, Mapping, Sequence
 
+from .inverters.solis.targets import common_soc_range
 from .charge_authorization import ChargeAuthorization
 from .planners.legacy import CyclePhase, CycleProgress, cycle_candidates
 from .model import (
@@ -1781,74 +1781,8 @@ def _cycle_duration(state: Any) -> timedelta:
 
 def _common_quantize_target(requested: Decimal, capabilities: Sequence[Any]) -> Decimal:
     """Return the smallest common native SOC supported by every target."""
-
-    if not isinstance(requested, Decimal) or not requested.is_finite() or not capabilities:
-        raise ValueError("reserve target capabilities are unavailable")
-    decimals = [requested, Decimal(MINIMUM_SOC_PERCENT)]
-    for capability in capabilities:
-        values = (capability.minimum, capability.maximum, capability.step)
-        if any(not isinstance(value, Decimal) or not value.is_finite() for value in values):
-            raise ValueError("reserve target capability is invalid")
-        if capability.step <= 0 or capability.minimum > capability.maximum:
-            raise ValueError("reserve target capability is invalid")
-        decimals.extend(values)
-    scale = _decimal_scale(decimals)
-    lower = max(
-        _scale_decimal(requested, scale),
-        _scale_decimal(Decimal(MINIMUM_SOC_PERCENT), scale),
-        *(_scale_decimal(capability.minimum, scale) for capability in capabilities),
-    )
-    upper = min(_scale_decimal(capability.maximum, scale) for capability in capabilities)
-    if lower > upper:
-        raise ValueError("reserve target capabilities have no common representable SOC")
-
-    first = capabilities[0]
-    residue = _scale_decimal(first.minimum, scale) % _scale_decimal(first.step, scale)
-    modulus = _scale_decimal(first.step, scale)
-    for capability in capabilities[1:]:
-        residue, modulus = _merge_congruences(
-            residue,
-            modulus,
-            _scale_decimal(capability.minimum, scale),
-            _scale_decimal(capability.step, scale),
-        )
-    candidate = residue
-    if candidate < lower:
-        candidate += ((lower - candidate + modulus - 1) // modulus) * modulus
-    if candidate > upper or any(
-        (candidate - _scale_decimal(capability.minimum, scale))
-        % _scale_decimal(capability.step, scale)
-        != 0
-        for capability in capabilities
-    ):
-        raise ValueError("reserve target capabilities have no common representable SOC")
-    return Decimal(candidate) / Decimal(scale)
-
-
-def _decimal_scale(values: Sequence[Decimal]) -> int:
-    places = max(0, *(-value.as_tuple().exponent for value in values))
-    return 10 ** places
-
-
-def _scale_decimal(value: Decimal, scale: int) -> int:
-    return int(value * scale)
-
-
-def _merge_congruences(
-    residue: int,
-    modulus: int,
-    other_residue: int,
-    other_modulus: int,
-) -> tuple[int, int]:
-    common = gcd(modulus, other_modulus)
-    difference = other_residue - residue
-    if difference % common:
-        raise ValueError("reserve target capabilities have no common representable SOC")
-    left = modulus // common
-    right = other_modulus // common
-    offset = 0 if right == 1 else (difference // common * pow(left, -1, right)) % right
-    combined = lcm(modulus, other_modulus)
-    return (residue + modulus * offset) % combined, combined
+    minimum, _, _ = common_soc_range(requested, capabilities)
+    return minimum
 
 
 async def _forecast_intervals(

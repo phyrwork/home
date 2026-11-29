@@ -10,7 +10,7 @@ import pytest
 
 from custom_components.house_battery_control.controller import Controller
 from custom_components.house_battery_control.model import ControllerHealth, CycleState, SlotDirection, StrategyAction
-from custom_components.house_battery_control.solis import (
+from custom_components.house_battery_control.inverters.solis.controls import (
     SolisAdapter, WriteOutcome, planning_observation, read_state, telemetry_is_fresh,
 )
 from custom_components.house_battery_control.tests.test_controller import NOW, adapter, config, observation, plan
@@ -108,7 +108,7 @@ def test_stale_cycle_handover_retains_armed_recharge_but_does_not_roll_new_disch
 
 
 async def test_known_expiry_creates_stop_debt_even_when_enable_is_unavailable(hass):
-    from custom_components.house_battery_control.solis import SlotKey
+    from custom_components.house_battery_control.inverters.solis.controls import SlotKey
     controller = Controller(hass, config())
     key = SlotKey(2, SlotDirection.DISCHARGE)
     controller._owned_expiry[key] = NOW
@@ -135,7 +135,7 @@ async def test_optimistic_error_requires_later_read_before_dependent_write():
 
 
 async def test_shutdown_is_bounded_with_unavailable_controls(hass):
-    from custom_components.house_battery_control.solis import SlotKey
+    from custom_components.house_battery_control.inverters.solis.controls import SlotKey
     controller = Controller(hass, config())
     writer = adapter(controller)
     with (
@@ -172,7 +172,7 @@ async def test_shutdown_does_not_wait_forever_for_cancellation_ignoring_worker(h
 
 
 async def test_ambiguous_enable_keeps_expiry_obligation(hass):
-    from custom_components.house_battery_control.solis import SlotKey, WriteResult
+    from custom_components.house_battery_control.inverters.solis.controls import SlotKey, WriteResult
     controller = Controller(hass, config())
     writer = adapter(controller)
     key = SlotKey(1, SlotDirection.CHARGE)

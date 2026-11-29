@@ -51,7 +51,7 @@ def equipment(capacity: str, charge: str, discharge: str, efficiency: str) -> Ba
 
 def initial_request(params: SimulatorParams, stored: str, ev: EVState | None) -> PlanningRequest[CycleMemory]:
     now = params.horizon.start
-    return PlanningRequest(params, State(Observation(Energy(D(stored)), now), Observation(None, now)),
+    return PlanningRequest(params, State(Observation(Energy(D(stored)), now)),
                            ev, BatteryPolicy(Energy(D("0")), WEAR))
 
 
@@ -173,7 +173,6 @@ def replay(planner: Planner[StrategyState], req: PlanningRequest[StrategyState],
     )))
     confirmed: list[Interval] = []
     previous = None
-    installed = None
     rows = []
     while state.at < END:
         now = state.at
@@ -202,7 +201,7 @@ def replay(planner: Planner[StrategyState], req: PlanningRequest[StrategyState],
             observed_ev = Energy(req.ev_state.battery_energy + state.ev_battery_energy - initial_ev)
         else:
             observed_ev = state.ev_battery_energy
-        observed = State(Observation(state.battery_energy, now), Observation(installed, now))
+        observed = State(Observation(state.battery_energy, now))
         result = planner.plan(replace(req, simulator_params=current, state=observed,
                                       ev_state=EVState(observed_ev), previous_result=previous))
         first = result.schedule[0]
@@ -215,7 +214,6 @@ def replay(planner: Planner[StrategyState], req: PlanningRequest[StrategyState],
         realised = physical.step(state, control)
         rows.extend(realised)
         state = realised[-1].end
-        installed = first.forced_battery_power
         previous = result
     return Replay(tuple(rows), tuple(confirmed))
 
@@ -291,7 +289,6 @@ def historical_trace(
     policy = BatteryPolicy(Energy(D(2)), Price(D(".0165")))
     stored = Energy(capacity * soc / 100)
     previous = None
-    installed = None
     realised = []
     observed = [s for s in slots if s.forecast.interval.end <= target.deadline]
     if not observed or len(slots) - len(observed) < lookahead_slots - 1:
@@ -308,7 +305,7 @@ def historical_trace(
         while now < slot.forecast.interval.end:
             params = SimulatorParams(Interval(now, until), battery, forecast_rows, windows,
                                      EV, Power(D("7.5")), opportunities, ev_charge_limit=EVChargeLimit.UNLIMITED)
-            request = PlanningRequest(params, State(Observation(stored, now), Observation(installed, now)),
+            request = PlanningRequest(params, State(Observation(stored, now)),
                                       None, policy, previous)
             if planner is None:
                 first = ScheduleInterval(slot.forecast.interval, None)
@@ -321,7 +318,6 @@ def historical_trace(
             realised.extend(rows)
             now = stop
             stored = rows[-1].end.battery_energy
-            installed = first.forced_battery_power
     assert all(a.end.battery_energy == b.start.battery_energy and a.end.at == b.start.at
                for a, b in zip(realised, realised[1:]))
     assert abs(sum(r.ev_consumption for r in realised)

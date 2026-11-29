@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .model import FULL_SOC_PERCENT, MINIMUM_SOC_PERCENT
-from .solis import SolisConfig, config_from_mapping
+from .inverters.solis.controls import SolisConfig, config_from_mapping
 
 DOMAIN = "house_battery_control"
 
