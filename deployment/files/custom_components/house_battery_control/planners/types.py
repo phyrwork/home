@@ -489,6 +489,10 @@ class ScheduleInterval:
     target_energy: Energy | None = None
     """Stored-energy ceiling for charge or floor for discharge, otherwise None."""
 
+    def same_control(self, other: ScheduleInterval) -> bool:
+        """Return whether both intervals request the same power and energy target."""
+        return self.forced_battery_power == other.forced_battery_power and self.target_energy == other.target_energy
+
     def __post_init__(self) -> None:
         """Validate the requested power independently of equipment limits."""
         if self.forced_battery_power is not None:
@@ -552,6 +556,8 @@ class PlanningResult(Generic[PlanningStateT]):
             or self.schedule[-1].interval.end != self.simulation[-1].interval.end
         ):
             raise ValueError("schedule and simulation must cover the same horizon")
+        if any(a.same_control(b) for a, b in zip(self.schedule, self.schedule[1:])):
+            raise ValueError("adjacent schedule intervals must have different controls")
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,6 +8,7 @@ from enum import Enum
 
 from ..errors import PlanningRequestError
 from ..simulator import Simulator, _limit_time
+from .._schedule import effective_schedule
 from ..types import (
     Energy, Interval, Observation, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval,
     SimulatedInterval,
@@ -296,25 +297,10 @@ class LegacyPlanner:
             control = replace(control, interval=Interval(state.at, end))
             if end < row.end.at:
                 row, = simulator.step(state, control)
-            # Preserve a fresh command after release. Otherwise identical
-            # adjacent settings describe a single installation.
-            power = control.forced_battery_power
-            target = control.target_energy
-            merge = bool(controls and controls[-1].forced_battery_power == power
-                         and controls[-1].target_energy == target)
-            if merge and target is not None and power is not None:
-                previous_energy = simulation[-1].start.battery_energy
-                if power > 0:
-                    merge = max(previous_energy, state.battery_energy) < target
-                else:
-                    merge = min(previous_energy, state.battery_energy) > target
-            if merge:
-                controls[-1] = replace(control, interval=Interval(controls[-1].interval.start, end))
-            else:
-                controls.append(control)
+            controls.append(control)
             simulation.append(row)
             state = row.end
             if state.at < params.horizon.end:
                 decision = _decide(request, self._duration, state.at,
                                    Observation(state.battery_energy, state.at), decision.state)
-        return PlanningResult(live_state, params.horizon.start, tuple(controls), tuple(simulation))
+        return PlanningResult(live_state, params.horizon.start, effective_schedule(controls, simulation), tuple(simulation))

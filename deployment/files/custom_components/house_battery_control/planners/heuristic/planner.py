@@ -12,8 +12,9 @@ from .refinement import refine
 from ..reference import ControlDomain, ReferencePlanner
 from ..relaxation import relaxed_schedule
 from ..simulator import Simulator
+from .._schedule import effective_schedule
 from ..types import (
-    Energy, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval,
+    Energy, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval, SimulatedInterval,
 )
 
 
@@ -96,12 +97,13 @@ class RelaxationPlanner:
         score = OperatingCost(request)
         ideal, candidate = relaxed_schedule(request)
         candidates = [candidate, (ScheduleInterval(horizon, None),)]
-        best: PlanningResult[None] | None = None
+        best_simulation: tuple[SimulatedInterval, ...] = ()
+        best_controls: Schedule = ()
         lowest: Fraction | None = None
         count = edges = 0
 
         def consider(schedule: Schedule) -> None:
-            nonlocal best, lowest, count, edges
+            nonlocal best_simulation, best_controls, lowest, count, edges
             if any(leg.target_energy is not None and leg.forced_battery_power is not None
                    and leg.forced_battery_power < 0 and Fraction(leg.target_energy) < reserve
                    for leg in schedule):
@@ -116,13 +118,14 @@ class RelaxationPlanner:
             count += 1
             edges += len(schedule)
             if (lowest is None or cost < lowest
-                    or (cost == lowest and best is not None and len(schedule) < len(best.schedule))):
+                    or (cost == lowest and len(schedule) < len(best_controls))):
+                best_controls = schedule
                 lowest = cost
-                best = PlanningResult(None, horizon.start, schedule, tuple(rows))
+                best_simulation = tuple(rows)
 
         for schedule in dict.fromkeys(candidates):
             consider(schedule)
-        assert lowest is not None and best is not None
+        assert lowest is not None
         reached_states = 0
         bounds = (operating_lower_bound(request), certified_relaxation_bound(request))
         bound = max((value for value in bounds if value is not None), default=None)
@@ -131,9 +134,9 @@ class RelaxationPlanner:
             return bound is not None and cost - bound <= self._max_cost_gap
 
         if self._refinement_edges and not meets_cost_gap(lowest):
-            alternative, reached_states, explored = refine(request, best.schedule, self._refinement_edges)
+            alternative, reached_states, explored = refine(request, best_controls, self._refinement_edges)
             edges += explored
-            if alternative != best.schedule:
+            if alternative != best_controls:
                 consider(alternative)
         if self._local_search_intervals and not meets_cost_gap(lowest):
             ceiling = battery.charge_targets.at_most(battery.battery_capacity)
@@ -143,8 +146,8 @@ class RelaxationPlanner:
                 settings.append((battery.maximum_charge_power, ceiling))
             if floor is not None and Fraction(floor) >= reserve:
                 settings.append((Power(battery.maximum_discharge_power.copy_negate()), floor))
-            for index in range(min(self._local_search_intervals, len(best.schedule))):
-                base = best.schedule
+            for index in range(min(self._local_search_intervals, len(best_controls))):
+                base = best_controls
                 leg = base[index]
                 for power, target in settings:
                     if (power, target) != (leg.forced_battery_power, leg.target_energy):
@@ -156,4 +159,5 @@ class RelaxationPlanner:
                     break
         if bound is not None and bound > lowest:
             raise ArithmeticError("operating-cost bound exceeds replayed incumbent")
+        best = PlanningResult(None, horizon.start, effective_schedule(best_controls, best_simulation), best_simulation)
         return SearchReport(best, lowest, bound, "unrestricted commands", ideal, count, edges, reached_states)
