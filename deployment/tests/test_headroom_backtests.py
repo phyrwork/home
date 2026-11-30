@@ -1,5 +1,7 @@
 """Paired half-hour dispatch sensitivity cases for earlier battery export."""
 
+from planner_experiments.planner import ExperimentalPlanner
+
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
@@ -110,7 +112,7 @@ def physical_request(case: Case, event: int, stored: D):
 def replay(case: Case, premium: Fraction | None, *, planner=None, first_event: int = 0, opening_controls=None):
     """Replan on a rolling 24-hour forecast and settle only the first half hour on realised dispatch."""
     if planner is None:
-        planner = RelaxationPlanner(early_discharge_premium=premium)
+        planner = ExperimentalPlanner(early_discharge_premium=premium)
     stored = D("32.1536") * case.opening_soc / 100
     cost = peak = dynamic_charge = Fraction(0)
     samples = []
@@ -155,7 +157,7 @@ def test_dispatch_fixture_has_as_of_coverage(name: str) -> None:
 def test_premium_is_bounded_by_the_cheapest_forecast_witness() -> None:
     case = cases()["surprise"]
     req = scenario(case, 0, D("32.1536")*case.opening_soc/100, case.forecast(0), 48)
-    baseline, strict, bounded = (RelaxationPlanner(early_discharge_premium=p).search(req)
+    baseline, strict, bounded = (ExperimentalPlanner(early_discharge_premium=p).search(req)
                                  for p in (None, Fraction(0), Fraction(1, 100)))
     assert strict.cost <= baseline.cost
     assert strict.cost <= bounded.cost <= strict.cost + Fraction(1, 100)
@@ -167,7 +169,7 @@ def test_limited_surplus_cannot_force_export_through_reserve() -> None:
     case = cases()["low-reserve"]
     req = scenario(case, 0, D("32.1536")*case.opening_soc/100, case.forecast(0), 48)
     for premium in (Fraction(0), Fraction(1, 100)):
-        plan = RelaxationPlanner(early_discharge_premium=premium).plan(req)
+        plan = ExperimentalPlanner(early_discharge_premium=premium).plan(req)
         for row in plan.simulation:
             if row.start.at >= case.start + timedelta(minutes=30):
                 break

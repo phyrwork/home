@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from functools import cache
+from planner_experiments.planner import ExperimentalPlanner
+
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import datetime
@@ -17,11 +19,11 @@ from recorder_replay import BIN, is_static, PEAK, PEAK_PRICE, Interval, Observat
 from custom_components.house_battery_control.planners.operating_cost import OperatingCost
 
 
-from custom_components.house_battery_control.planners.heuristic.planner import (
+from planner_experiments.planner import (
     discharge_continuation,
     opening_continuation,
 )
-from custom_components.house_battery_control.planners.relaxation import relaxed_schedule
+from planner_experiments.relaxation import relaxed_schedule
 
 
 @cache
@@ -39,7 +41,7 @@ def next_denial_probabilities() -> dict[bool, Fraction]:
     return {confirmed: Fraction(counts[False], counts.total()) for confirmed, counts in labels.items()}
 
 
-class CandidateExperiment(RelaxationPlanner):
+class CandidateExperiment(ExperimentalPlanner):
     """Offer an additional relaxation reconstruction to the usual physical replay and ranking."""
 
     def __init__(self, mode: str) -> None:

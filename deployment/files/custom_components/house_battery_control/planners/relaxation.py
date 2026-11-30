@@ -77,7 +77,7 @@ def _slabs(request: PlanningRequest[T], initial: SimulationState) -> list[_Slab]
     wear = Fraction(request.battery_policy.cycle_cost)
     max_charge = Fraction(battery.maximum_charge_power)
     min_power = -Fraction(battery.maximum_discharge_power)
-    unforced = ScheduleInterval(Interval(initial.at, params.horizon.end), None)
+    unforced = ScheduleInterval(params.horizon, None)
     slabs = []
     simulator = Simulator(params)
     for row in simulator.transitions(replace(initial, battery_energy=battery.minimum_energy), unforced):
@@ -115,7 +115,7 @@ def _between(left: _Point, right: _Point, energy: Fraction) -> _Point:
 
 
 def _advance(frontier: list[_Point], modes: tuple[_Mode, ...],
-             minimum: Fraction, maximum: Fraction, *, early_export: bool = False) -> list[_Point]:
+             minimum: Fraction, maximum: Fraction) -> list[_Point]:
     """Min-plus convolve convex frontiers by merging their marginal-cost slopes."""
     x = frontier[0].energy + modes[0].energy
     y = frontier[0].cost + modes[0].cost
@@ -136,7 +136,7 @@ def _advance(frontier: list[_Point], modes: tuple[_Mode, ...],
     start = _Point(x, y, origin)
     if minimum <= x <= maximum:
         vertices.append(start)
-    for slope, width, earlier in sorted(segments, key=lambda item: (item[0], early_export and item[2])):
+    for slope, width, earlier in sorted(segments, key=lambda item: item[0]):
         x += width
         y += slope * width
         if earlier:
@@ -155,12 +155,12 @@ def _advance(frontier: list[_Point], modes: tuple[_Mode, ...],
 
 
 def _trace(slabs: list[_Slab], initial: Fraction, floor: Fraction,
-           ceiling: Fraction, *, early_export: bool = False) -> tuple[Fraction, list[Fraction]]:
+           ceiling: Fraction) -> tuple[Fraction, list[Fraction]]:
     """Recover optimal boundary energy changes from the predecessor maps."""
     frontier = [_Point(initial, _ZERO, initial)]
     history = []
     for slab in slabs:
-        frontier = _advance(frontier, slab.modes, floor, ceiling, early_export=early_export)
+        frontier = _advance(frontier, slab.modes, floor, ceiling)
         history.append(frontier)
     end = min(frontier, key=lambda p: p.cost)
     cost, energy = end.cost, end.energy
@@ -250,7 +250,7 @@ def _schedule(request: PlanningRequest[T], slabs: list[_Slab], changes: list[Fra
     return tuple(controls)
 
 
-def relaxed_schedule(request: PlanningRequest[T], *, initial: SimulationState | None = None, max_commands: int = 512, early_export: bool = False) -> tuple[Fraction, Schedule]:
+def relaxed_schedule(request: PlanningRequest[T], *, max_commands: int = 512) -> tuple[Fraction, Schedule]:
     """Compute an ideal-model lower diagnostic and an installable schedule.
 
     The diagnostic relaxes forced targets, reserve policy, discrete timing,
@@ -259,8 +259,6 @@ def relaxed_schedule(request: PlanningRequest[T], *, initial: SimulationState | 
 
     Args:
         request: Forecast, initial state, battery constraints and wear price.
-        initial: Simulated start of a continuation inside the request horizon.
-        early_export: Prefer lower predecessor energy on equal marginal costs.
         max_commands: Maximum number of commands in this candidate. If the
             reconstruction exhausts its budget, use unforced operation for
             the remaining horizon. The ideal diagnostic is unchanged.
@@ -269,9 +267,9 @@ def relaxed_schedule(request: PlanningRequest[T], *, initial: SimulationState | 
         raise ValueError("max_commands must be a positive integer")
     params = request.simulator_params
     battery = params.battery_parameters
-    initial = initial or request.initial_simulation_state
+    initial = request.initial_simulation_state
     slabs = _slabs(request, initial)
     stored = Fraction(initial.battery_energy)
     minimum = min(stored, Fraction(battery.minimum_energy))
-    cost, changes = _trace(slabs, stored, minimum, Fraction(battery.battery_capacity), early_export=early_export)
+    cost, changes = _trace(slabs, stored, minimum, Fraction(battery.battery_capacity))
     return cost, _schedule(request, slabs, changes, initial, max_commands)

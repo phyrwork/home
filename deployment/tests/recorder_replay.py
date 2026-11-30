@@ -137,15 +137,21 @@ def planning_inputs(history: History, now: datetime, scheme: Scheme):
     expected = Simulator(params).expected_ev_charging(ev)
     windows = []
     priced = []
+    deadline = history.permission_end(now)
     for index, row in enumerate(rows):
         interval = row.interval
         static = is_static(interval.start)
         drawing = any(p.start < interval.end and interval.start < p.end for p in expected)
-        allowed = index == 0 and history.authorized(now)
-        if static or allowed:
+        if static:
             windows.append(GridChargingWindow(interval, True))
-        elif index and any(p.start < interval.end and interval.start < p.end for p in periods):
-            windows.append(GridChargingWindow(interval, False))
+        else:
+            left = max(now, interval.start)
+            if deadline is not None and left < deadline:
+                stop = min(interval.end, deadline)
+                windows.append(GridChargingWindow(Interval(left, stop), True))
+                left = stop
+            if index and left < interval.end and any(p.start < interval.end and left < p.end for p in periods):
+                windows.append(GridChargingWindow(Interval(left, interval.end), False))
         if index == 0:
             buy = history.buy(now)
             if buy is None:

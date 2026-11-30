@@ -21,9 +21,9 @@ from custom_components.house_battery_control.planners import (
     Simulator,
 )
 from custom_components.house_battery_control.planners._schedule import physical_schedule
-from custom_components.house_battery_control.planners.heuristic.reserve import HouseholdReserve
+from planner_experiments.reserve import HouseholdReserve
 from custom_components.house_battery_control.planners.operating_cost import OperatingCost
-from custom_components.house_battery_control.planners.relaxation import relaxed_schedule
+from planner_experiments.relaxation import relaxed_schedule
 from test_headroom_backtests import DATA, Case, cases, replay
 from headroom_intervention import PUBLISHED
 from recorder_history import FIXTURE, load_history

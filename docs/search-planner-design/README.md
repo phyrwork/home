@@ -2,6 +2,10 @@
 
 Investigation baseline: `a735581`. The scope is a deterministic schedule for one supplied forecast. Minimise the sum of grid import × import price, minus grid export × export price, plus AC battery discharge / discharge efficiency × wear per stored kWh. Use the forecast applicable to each simulator transition. Every feasible terminal state has continuation cost zero. The benchmark reports opening and closing inventory and terminal shortfall in kWh. We introduce no required SOC at 05:30. Any configured restriction on forced export, including a household reserve, must have an explicit feasibility predicate applied identically to the search, oracle and benchmark incumbents. The simulator's physical floor and target release govern ordinary drawdown. Clarify the strategy's required reserve calculation before production comparisons; the legacy strategy's derived deadlines are not implicit constraints of the optimizer.
 
+## Discharge timing under uncertain EV dispatch
+
+On 30 November 2026 we chose to keep the current RelaxationPlanner and retain the additional 18-day backtest for future planner comparisons. [Decision, experiments and results](discharge-policy-decision.md)
+
 ## Installable battery controls
 
 All planners share the battery equipment's three settings: unforced operation, maximum charge to an installable ceiling, and maximum discharge to an installable floor. Unforced operation can draw on stored energy to supply the house. The continuous relaxation may consider intermediate rates to calculate a bound. Its candidate schedules use the equipment settings and are replayed before scoring.

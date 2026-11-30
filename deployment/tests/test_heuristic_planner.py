@@ -62,19 +62,28 @@ def test_cost_objective_can_choose_peak_import_over_lossy_off_peak_charge() -> N
         assert abs(OperatingCost(scenario).peak_import(rows) - int(should_import)) < Decimal("1e-24")
 
 
-def test_surplus_hours_integrates_crossing_and_margin_reset() -> None:
-    from fractions import Fraction
-    from planners import ReserveMarginInterval, Simulator, ScheduleInterval
-    from planners.heuristic.reserve import HouseholdReserve
-    from test_simulator import span
+def test_full_ev_allows_export_in_validated_dynamic_window():
+    from decimal import Decimal
+    from test_simulator import power, span
+    from planners import EVParameters, EVState, Efficiency, GridChargingWindow, Price, TariffClassification
 
     req = request()
     params = req.simulator_params
-    params = replace(params, forecast=(replace(params.forecast[0], house_consumption=energy("0")),))
-    req = replace(req, simulator_params=params, reserve_margin=(
-        ReserveMarginInterval(span(0, 30), energy("0"), energy("8")),
-        ReserveMarginInterval(span(30, 60), energy("2"), energy("2")),
-    ))
-    rows = Simulator(params).step(req.initial_simulation_state, ScheduleInterval(params.horizon, None))
-    # First 15 minutes form a triangle with a 4 kWh peak, then 30 minutes at 2 kWh.
-    assert HouseholdReserve(req).surplus_hours(list(rows)) == Fraction(3, 2)
+    tariff = TariffClassification
+    forecast = tuple(replace(params.forecast[0], interval=span(a, b), house_consumption=energy(load),
+                             import_tariff=kind, import_price=Price(Decimal(buy)), export_price=Price(Decimal(sell)))
+                     for a, b, load, kind, buy, sell in [(0, 15, "0", tariff.DYNAMIC_OFF_PEAK, ".07", ".12"),
+                                                         (15, 45, "0", tariff.STATIC_OFF_PEAK, ".07", "0"),
+                                                         (45, 60, "1", tariff.PEAK, ".4", "0")])
+    params = replace(params, forecast=forecast, ev_parameters=EVParameters(energy("10"), Efficiency(Decimal(1))),
+                     ev_charging_intervals=(span(0, 15),), grid_charging_windows=tuple(
+                         GridChargingWindow(row.interval, True) for row in forecast[:2]))
+    for stored, demand, exported in [("10", "0", "1"), ("1", "1.85", "0")]:
+        scenario = replace(req, simulator_params=params, ev_state=EVState(energy(stored)),
+                           battery_policy=replace(req.battery_policy, cycle_cost=Price(Decimal(".07"))))
+        result = RelaxationPlanner().plan(scenario)
+        rows = [row for row in result.simulation if row.end.at <= forecast[0].interval.end]
+        if stored == "10":
+            assert result.schedule[0].forced_battery_power == power("-4")
+        assert abs(sum(row.ev_consumption for row in rows) - Decimal(demand)) < Decimal("1e-24")
+        assert sum(row.grid_export for row in rows) == Decimal(exported)

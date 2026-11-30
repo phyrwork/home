@@ -21,7 +21,8 @@ from custom_components.house_battery_control.planners import Interval
 FIXTURE = Path(__file__).parent / "fixtures/planner_history/recorder/fixed.json.gz"
 EV_POWER = "sensor.ev_charger_energy_meter_power"
 EV_METER = "sensor.ev_charger_energy_meter_energy"
-PV = "sensor.solar_generation_meter_power"
+PV = "sensor.roof_pv_power"
+LEGACY_PV = "sensor.solar_generation_meter_power"
 GRID = "sensor.garage_inverter_telemetry_garage_inverter_power_grid_total_power"
 BATTERY = "sensor.garage_inverter_telemetry_garage_inverter_battery_power"
 ENERGY = "sensor.house_battery_energy"
@@ -124,11 +125,15 @@ class History:
         sample = observation(self.samples(self.dispatch_entity), at)
         return sample is not None and sample[1] == "on"
 
-    def authorized(self, at: datetime) -> bool:
-        """Check the recorded guard deadline as it was known at the decision."""
+    def permission_end(self, at: datetime) -> datetime | None:
+        """Return the recorded guard deadline known at the decision."""
         i = bisect_right(self.permissions, at, key=itemgetter(0))
         deadline = self.permissions[i - 1][1] if i else None
-        return deadline is not None and at < deadline
+        return deadline if deadline is not None and at < deadline else None
+
+    def authorized(self, at: datetime) -> bool:
+        """Check the recorded guard deadline as it was known at the decision."""
+        return self.permission_end(at) is not None
 
 
 def meter_boundary(samples: Samples, at: datetime) -> Decimal | None:
@@ -188,7 +193,7 @@ def load_snapshot(path: Path) -> History:
                     states[name].append((datetime.fromtimestamp(timestamp, UTC), state_id, value, attrs_id))
             elif kind == "metric":
                 _, identifier, name, unit, _ = record
-                if name in (EV_POWER, PV, GRID, BATTERY):
+                if name in (EV_POWER, PV, LEGACY_PV, GRID, BATTERY):
                     if unit != "W":
                         raise ValueError(f"Unexpected power unit on {name}: {unit}")
                     metrics[identifier] = name
@@ -236,8 +241,10 @@ def load_snapshot(path: Path) -> History:
     actual_pv = {}
     for ts in range(start, int(upper) - 1799, 1800):
         bins = range(ts, ts + 1800, 300)
-        if all(b in means[PV] for b in bins):
-            actual_pv[datetime.fromtimestamp(ts, UTC)] = sum(means[PV][b] for b in bins) / 12000
+        for meter in (PV, LEGACY_PV):
+            if all(b in means[meter] for b in bins):
+                actual_pv[datetime.fromtimestamp(ts, UTC)] = sum(means[meter][b] for b in bins) / 12000
+                break
     numeric_meter = tuple(s for s in streams[EV_METER] if decimal(s[1]) is not None)
     for ts in range(start, int(upper) - 1799, 1800):
         at = datetime.fromtimestamp(ts, UTC)

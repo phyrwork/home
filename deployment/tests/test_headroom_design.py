@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from custom_components.house_battery_control.planners.relaxation import relaxed_schedule
+from planner_experiments.relaxation import relaxed_schedule
 from headroom_intervention import evaluate
 from headroom_observations import observed_request
 from test_headroom_backtests import T, cases, scenario

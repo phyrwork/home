@@ -170,3 +170,15 @@ def test_solar_forecast_uses_revision_known_at_decision(history: History) -> Non
     target = at(13, 10, 30)
     assert history.forecast_pv(at(13, 10), target) == Decimal("1.977") / 2
     assert history.forecast_pv(at(13, 10, 23), target) == Decimal("1.953") / 2
+
+
+def test_replay_confirms_only_until_recorded_expiry(history: History) -> None:
+    from dataclasses import replace
+    from recorder_replay import planning_inputs
+
+    now, expiry = at(13, 12, 4), at(13, 12, 9)
+    scenario = replace(history, permissions=[(now, expiry)])
+    params, _ = planning_inputs(scenario, now, "infinite_ev")
+    window = params.grid_charging_windows[0]
+    assert window.confirmed
+    assert (window.interval.start, window.interval.end) == (now, expiry)
