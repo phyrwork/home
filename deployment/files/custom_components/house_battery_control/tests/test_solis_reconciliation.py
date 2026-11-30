@@ -101,3 +101,33 @@ async def test_replacement_gets_new_confirmation_even_if_native_configuration_ma
         assert reports[-1] == (clock[0], None, reports[0][2])
     finally:
         await inverter.close()
+
+
+@pytest.mark.parametrize("replacement_start", [1, 5])
+async def test_discharge_margin_survives_replan_and_releases_on_soc_rise(replacement_start):
+    from test_solis_inverter import leg, until
+
+    inverter, hass, states, config, clock = equipment()
+    slot = config.slots[1].discharge
+    soc = states[config.telemetry.state_of_charge_entity_id]
+    stamp = states[config.telemetry.device_timestamp_entity_id]
+    # 4.5 kWh on a 20 kWh battery rounds up to a native 23% floor.
+    try:
+        await inverter.install((leg(0, 10, "-5.12", "4.5"),))
+        await until(lambda: states[slot.enable_entity_id]["state"] == "on")
+        assert float(states[slot.target_soc_entity_id]["state"]) == 23
+        soc["state"] = "25"
+        assert await inverter._reconcile()
+        assert states[slot.enable_entity_id]["state"] == "off"
+        writes = len(hass.calls)
+        clock[0] += timedelta(minutes=1)
+        await inverter.install((leg(replacement_start, 12, "-5.12", "4.5"),))
+        assert not await inverter._reconcile()
+        assert len(hass.calls) == writes
+        soc["state"] = "26"
+        stamp["state"] = str(clock[0].timestamp())
+        while await inverter._reconcile():
+            pass
+        assert states[slot.enable_entity_id]["state"] == "on"
+    finally:
+        await inverter.close()

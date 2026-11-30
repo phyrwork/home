@@ -71,6 +71,7 @@ async def test_prearm_release_and_replacement():
         assert not await inverter._reconcile()
         clock[0] += timedelta(minutes=1)
         states[config.telemetry.device_timestamp_entity_id]["state"] = str(clock[0].timestamp())
+        states[config.telemetry.state_of_charge_entity_id]["state"] = "43"
         await inverter.install((leg(1, 6, "-5.12", "8"),))
         await until(lambda: states[discharge]["state"] == "on")
         clock[0] += timedelta(minutes=6)
