@@ -910,7 +910,8 @@ _WEEKEND_KWH = tuple(map(Decimal, (
 
 
 def forecast_load(
-    *, now: datetime, horizon_end: datetime, timezone: tzinfo
+    *, now: datetime, horizon_end: datetime, timezone: tzinfo,
+    profiles: tuple[tuple[Decimal, ...], tuple[Decimal, ...]] = (_WEEKDAY_KWH, _WEEKEND_KWH),
 ) -> tuple[EnergyInterval, ...]:
     """Return hourly non-EV load covering the requested horizon."""
 
@@ -922,7 +923,7 @@ def forecast_load(
     result: list[EnergyInterval] = []
     while start < horizon_end:
         local_start = start.astimezone(timezone)
-        profile = _WEEKEND_KWH if local_start.weekday() >= 5 else _WEEKDAY_KWH
+        profile = profiles[int(local_start.weekday() >= 5)]
         result.append(
             EnergyInterval(
                 TimeInterval(start, start + _HOUR),

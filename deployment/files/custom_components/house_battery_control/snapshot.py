@@ -57,6 +57,8 @@ class Snapshot:
     charge_lease_deadline: datetime | None = None
     reserve_soc_percent: Decimal | None = None
     battery_energy_kwh: Decimal | None = None
+    usage_profile_fit_date: str | None = None
+    reserve_margin_kwh: Decimal | None = None
     reserve_target_energy_kwh: Decimal | None = None
     reserve_balance_kwh: Decimal | None = None
     control_reserve_soc_percent: Decimal | None = None

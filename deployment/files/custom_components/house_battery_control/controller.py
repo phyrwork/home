@@ -50,6 +50,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self._search: asyncio.Task[None] | None = None
         self._result: PlanningResult[None] | None = None
         self._published: tuple[PublishedInterval, ...] | None = None
+        self._margin: Decimal | None = None
         self._reserve: Decimal | None = None
         self._eligible = 0.0
         self._wake_at: datetime | None = None
@@ -212,6 +213,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self._generation += 1
         self._result = None
         self._published = None
+        self._margin = None
         self._reserve = None
         issue = str(exc) or type(exc).__name__
         if issue != self._planning_issue:
@@ -236,6 +238,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                 params = request.simulator_params
                 self._published = published_schedule(result.schedule, params.forecast, params.grid_charging_windows)
                 self._result = result
+                self._margin = request.battery_policy.reserve_margin
                 self._reserve = forecast_reserve(request)
                 self._planning_issue = None
             else:
@@ -277,6 +280,8 @@ class Controller(DataUpdateCoordinator[Snapshot]):
             action, issue or "relaxation planner schedule accepted", None,
             battery_energy_kwh=sample.value if sample else None,
             state_of_charge_percent=sample.value * 100 / battery.capacity_kwh if sample else None,
+            reserve_margin_kwh=self._margin,
+            usage_profile_fit_date=self.hass.data.get("house_battery_control_profile_fit_date"),
             reserve_target_energy_kwh=reserve,
             reserve_soc_percent=reserve * 100 / battery.capacity_kwh if reserve is not None else None,
             reserve_balance_kwh=sample.value - reserve if sample and reserve is not None else None,
