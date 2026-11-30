@@ -1,20 +1,27 @@
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.roof_pv_power_raw
+      - input_number.solar_installed_size
+  - trigger: homeassistant
+    event: start
+conditions:
+  # Glow can count a meter flash twice. Reject spikes at or above the array
+  # rating plus 100 W (currently 2500 W). Some double counts fall below that
+  # threshold and pass through. On inspection of the power history, these
+  # appear much less often and have a smaller effect on the readings.
+  - condition: template
+    value_template: >-
+      {% set raw = states('sensor.roof_pv_power_raw') | float(none) %}
+      {% set size = states('input_number.solar_installed_size') | float(none) %}
+      {{ raw is none or size is none or size <= 0 or 0 <= raw < size + 100 }}
 sensor:
-  - name: Solar Generation Meter Power
+  - name: Roof PV power
     unique_id: solar_generation_meter_power
     device_class: power
     state_class: measurement
     unit_of_measurement: W
-    state: >-
-      {% set raw = states('sensor.solar_generation_meter_power_raw') | float(0) %}
-      {% set max_w = states('input_number.solar_installed_size') | float(0) %}
-      {% if max_w > 0 %}
-        {# Allow 100 W headroom above the installed rating: 2.5 kW for 2.4 kWp. #}
-        {{ [[raw, 0] | max, max_w + 100] | min | round(0) }}
-      {% else %}
-        {{ raw | round(0) }}
-      {% endif %}
     availability: >-
-      {{
-        states('sensor.solar_generation_meter_power_raw')
-          not in ['unknown', 'unavailable', 'none']
-      }}
+      {{ is_number(states('sensor.roof_pv_power_raw'))
+         and states('input_number.solar_installed_size') | float(0) > 0 }}
+    state: "{{ states('sensor.roof_pv_power_raw') | float(none) }}"
