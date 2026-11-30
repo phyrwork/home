@@ -126,6 +126,8 @@ class ActionSensor(_SnapshotSensor):
         return {
             **super().extra_state_attributes,
             "reason": data.reason,
+            "usage_profile_fit_date": data.usage_profile_fit_date,
+            "reserve_margin_kwh": _float(data.reserve_margin_kwh),
             "plan_generated_at": data.plan_generated_at.isoformat() if data.plan_generated_at else None,
             "full_schedule": full,
             "current_interval": current,

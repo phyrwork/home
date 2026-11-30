@@ -1,5 +1,9 @@
 # TODO
 
+- [ ] Rewrite Git history to remove plaintext copies of the electricity meter
+      serial number and the import and export MPANs, including copies embedded
+      in entity IDs. Verify all rewritten branches and tags.
+
 - [ ] Finish the battery controller transition to V2 and clean up remaining V1
       code, configuration and automations. Keep the legacy V1 heartbeat sentinel
       disabled while V2 owns control; re-enable it only for an intentional V1 rollback.

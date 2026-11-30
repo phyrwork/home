@@ -69,3 +69,17 @@ async def test_manual_charger_draw_does_not_predict_a_smart_discount(hass, freez
     assert [(window.interval, window.confirmed) for window in params.grid_charging_windows] == [
         (Interval(second, third), False),
     ]
+
+
+@pytest.mark.parametrize(("hour", "minute", "expected"), [
+    (22, 0, "2"), (23, 15, "1.347368421052631578947368421"), (23, 30, "2"),
+])
+async def test_margin_uses_firm_opening_and_observed_discharge_power(hass, freezer, monkeypatch, hour, minute, expected):
+    now = datetime(2026, 11, 12, hour, minute, tzinfo=UTC)
+    freezer.move_to(now)
+    settings = populate(hass, now, dynamic=True)
+    ctrl = Controller(hass, settings)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(now)))
+    request = await planning_request(hass, settings, ctrl.inverter.observe(), ChargeAuthorization(now))
+    assert request.battery_policy.reserve_margin == Decimal(expected)

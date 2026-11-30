@@ -216,6 +216,9 @@ async def test_midday_pv_preserves_export_and_shifts_charging_on_full_lookahead(
     now = START.replace(hour=11)
     freezer.move_to(now)
     settings = populate(hass, now, dynamic=True, half_hours=28)
+    # Give the battery enough opening energy to shift charging with the higher house forecast.
+    soc = settings.solis.telemetry.state_of_charge_entity_id
+    hass.states.async_set(soc, "20", hass.states.get(soc).attributes, timestamp=now.timestamp())
     ctrl = Controller(hass, settings)
     guard = settings.charge_guard
     for entity, value in ((guard.ev_power_entity_id, "7400"), (guard.intelligent_state_entity_id, "SMART_CONTROL_IN_PROGRESS"),

@@ -1,6 +1,6 @@
 # Energy sources and export-history repair — 20 September 2026
 
-Audited against Home Assistant Core 2026.9.0, frontend 20260826.4, live entity attributes, recorder metadata, and retained state history. The electricity meter serial is `21L4421345`; import MPAN is `2700007165105`, export MPAN is `2700009249389`. Gas is `e6s15267292161/7629106410`.
+Audited against Home Assistant Core 2026.9.0, frontend 20260826.4, live entity attributes, recorder metadata, and retained state history. The electricity meter serial is `<meter_serial>`; import MPAN is `<import_mpan>`, export MPAN is `<export_mpan>`. Gas is `e6s15267292161/7629106410`.
 
 ## Expected sensor shapes
 
@@ -12,10 +12,10 @@ HA uses cumulative **energy**, with `device_class: energy`, `state_class: total`
 
 | Selected source | Observed shape and behavior | Result |
 |---|---|---|
-| Grid import: Octopus `…2700007165105_current_accumulative_consumption` | kWh, energy, total, explicit daily `last_reset`; numeric and current | Matches the exact Home Mini source recommended by Octopus integration documentation. |
-| Grid import cost: `…2700007165105_current_accumulative_cost` | GBP, monetary, total, daily reset; can decrease with tariff corrections | Correct accumulated-cost source, rather than a unit price. |
-| Grid export: `sensor.current_accumulative_consumption_export_electricity_21l4421345_2700009249389` | kWh, energy, total, non-resetting integral of the live positive-export power sensor | Correct shape. Its source was unavailable because deployed YAML joined `state:` into the availability template. Fixed. Keep this source, as requested. |
-| Export rate: `…2700009249389_export_current_rate` | GBP/kWh, measurement; 0.12 throughout retained minute history | Correct for the current-price option. HA creates `…2700009249389_compensation_2`, in GBP, monetary/total with explicit resets. Rebuilding energy history also requires rebuilding this compensation history. |
+| Grid import: Octopus `…<import_mpan>_current_accumulative_consumption` | kWh, energy, total, explicit daily `last_reset`; numeric and current | Matches the exact Home Mini source recommended by Octopus integration documentation. |
+| Grid import cost: `…<import_mpan>_current_accumulative_cost` | GBP, monetary, total, daily reset; can decrease with tariff corrections | Correct accumulated-cost source, rather than a unit price. |
+| Grid export: `sensor.current_accumulative_consumption_export_electricity_<meter_serial>_<export_mpan>` | kWh, energy, total, non-resetting integral of the live positive-export power sensor | Correct shape. Its source was unavailable because deployed YAML joined `state:` into the availability template. Fixed. Keep this source, as requested. |
+| Export rate: `…<export_mpan>_export_current_rate` | GBP/kWh, measurement; 0.12 throughout retained minute history | Correct for the current-price option. HA creates `…<export_mpan>_compensation_2`, in GBP, monetary/total with explicit resets. Rebuilding energy history also requires rebuilding this compensation history. |
 | Roof PV: `sensor.solar_generation_meter_daily_energy` | kWh, energy, total_increasing; increases during generation and resets to 0 at local midnight | Correct. Ten observed daily resets behaved as expected. |
 | Battery out: `…garage_inverter_total_energy_discharged` | kWh, energy, total_increasing; 555→826 kWh in retained history; no decreases | Correct assignment to energy **from** battery. Values have 1 kWh granularity. |
 | Battery in: `…garage_inverter_total_energy_charged` | kWh, energy, total_increasing; 575→866 kWh; no decreases | Correct assignment to energy **to** battery. Values have 1 kWh granularity. |
@@ -30,7 +30,7 @@ Solar daily totals are supported by [ESPHome’s total daily energy sensor](http
 ## Live power sources
 
 - Battery originally selected `…battery_power_inverted`, an unavailable restored helper whose prior statistics ended on 27 August. It now selects the actual Solis `…battery_power` directly, following the stated positive-discharge convention. **The subsequent browser audit below contradicts that sign assumption; it must be checked against SOC and charge/discharge history before treating this selection as correct.** No inversion is currently applied.
-- Grid now selects `sensor.octopus_energy_electricity_21l4421345_2700007165105_current_demand`: W, power, measurement, positive import / negative export, updated approximately every minute.
+- Grid now selects `sensor.octopus_energy_electricity_<meter_serial>_<import_mpan>_current_demand`: W, power, measurement, positive import / negative export, updated approximately every minute.
 - Solar now selects `sensor.solar_generation_meter_power`: W, power, measurement. These grid and solar power inputs were previously absent from Energy preferences.
 - The existing export-power sensor retains its name and formula `max(-current_demand, 0)`. It now also declares `state_class: measurement`. Its source availability is respected.
 - Export integration uses the requested **left** method with a one-minute maximum subinterval. Left uses the preceding sample; it is not mathematically guaranteed to underestimate every waveform. See [HA Integral](https://www.home-assistant.io/integrations/integration/).

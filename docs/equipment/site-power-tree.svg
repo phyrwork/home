@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 480" role="img" aria-labelledby="title desc">
+  <title id="title">Site power tree</title>
+  <desc id="desc">The Octopus demand meter measures the shared grid supply before it splits into the metered EV charger and house feeds. The load-following meter on the house feed sends its reading to the garage inverter. The house consumer unit connects to the roof inverter, garage consumer unit and rest of house. The garage inverter connects the garage consumer unit to the battery.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 8" refX="9" refY="4" markerWidth="8" markerHeight="7" orient="auto">
+      <path d="M0 0 10 4 0 8Z" fill="#176478"/>
+    </marker>
+  </defs>
+  <style>
+    text { font: 15px system-ui, sans-serif; text-anchor: middle; fill: #172f3c }
+    .wire { fill: none; stroke: #465c69; stroke-width: 2 }
+    .equipment rect { fill: #edf2f5; stroke: #657b88 }
+    .meter text { font-size: 14px; fill: #384e5a }
+    .signal { fill: none; stroke: #176478; stroke-width: 2; stroke-dasharray: 6 4 }
+  </style>
+  <rect width="740" height="480" fill="white"/>
+  <g class="wire">
+    <path d="M245 50V98 M110 178V98H380V178"/>
+    <path d="M380 214V248 M170 300V248H590V300 M380 248V300"/>
+    <path d="M170 336V365 M380 336V365 M380 401V432"/>
+  </g>
+  <g class="equipment">
+    <rect x="189" y="14" width="112" height="36" rx="5"/><text x="245" y="37">Grid</text>
+    <rect x="48" y="178" width="124" height="36" rx="5"/><text x="110" y="201">EV charger</text>
+    <rect x="318" y="178" width="124" height="36" rx="5"/><text x="380" y="201">House CU</text>
+    <rect x="102" y="300" width="136" height="36" rx="5"/><text x="170" y="323">Roof inverter</text>
+    <rect x="312" y="300" width="136" height="36" rx="5"/><text x="380" y="323">Garage CU</text>
+    <rect x="518" y="300" width="144" height="36" rx="5"/><text x="590" y="323">Rest of house</text>
+    <rect x="102" y="365" width="136" height="36" rx="5"/><text x="170" y="388">Roof PV</text>
+    <rect x="306" y="365" width="148" height="36" rx="5"/><text x="380" y="388">Garage inverter</text>
+    <rect x="324" y="432" width="112" height="36" rx="5"/><text x="380" y="455">Battery</text>
+  </g>
+  <g class="meter">
+    <rect x="160" y="61" width="170" height="25" fill="white"/><text x="245" y="79">Octopus demand meter</text>
+    <rect x="26" y="123" width="168" height="25" fill="white"/><text x="110" y="141">EV charger power meter</text>
+    <rect x="251" y="123" width="258" height="25" fill="white"/><text x="380" y="141">Garage inverter load-following meter</text>
+    <rect x="66" y="261" width="208" height="25" fill="white"/><text x="170" y="279">Roof PV generation meter</text>
+  </g>
+  <path class="signal" d="M509 136H699V383H455" marker-end="url(#arrow)"/>
+  <text x="579" y="376" style="fill:#176478;font-size:14px">Meter reading</text>
+</svg>

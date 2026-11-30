@@ -51,3 +51,12 @@ sensor:
       {% set discharge = ([-battery, 0] | max) * 0.95 %}
       {% set exported = [discharge, ([-grid, 0] | max)] | min %}
       {{ (exported - charge) | round(6) }}
+  - name: House power
+    unique_id: house_power_plant_consumption
+    device_class: power
+    state_class: measurement
+    unit_of_measurement: W
+    availability: >-
+      {{ is_number(states('sensor.garage_inverter_telemetry_garage_inverter_plant_total_consumption_power')) }}
+    state: >-
+      {{ states('sensor.garage_inverter_telemetry_garage_inverter_plant_total_consumption_power') }}

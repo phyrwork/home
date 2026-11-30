@@ -1,10 +1,14 @@
 """Translate Home Assistant forecasts and inverter observations into planner inputs."""
 
 import json
+import logging
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
 
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
@@ -17,6 +21,101 @@ from .planners import (
     ForecastInterval, GridChargingWindow, Interval, PlanningRequest, Power, Price,
     SimulatorParams, State, TariffClassification,
 )
+
+
+
+# Verified fit for 29 November 2026. Also covers startup without Recorder history.
+_INITIAL_PROFILE = (
+    tuple(map(Decimal, "0.4357 0.4405 0.4548 0.4595 0.4479 0.5109 0.3708 0.5511 0.5742 0.5733 0.5578 0.5843 0.4746 0.5423 0.4723 0.4199 0.4374 0.4879 0.8863 0.8634 0.5882 0.5751 0.4522 0.5453".split())),
+    tuple(map(Decimal, "0.4273 0.4074 0.4051 0.4065 0.4289 0.5236 0.3935 0.4542 0.6012 0.5590 0.5066 0.5563 0.6135 0.5474 0.5027 0.3864 0.4498 0.4873 0.5412 0.6098 0.5486 0.4716 0.4339 0.4209".split())),
+)
+_PROFILE_CACHE = "house_battery_control_usage_profile"
+_LOGGER = logging.getLogger(__name__)
+
+
+def _fit_profile(hass: HomeAssistant, config: Config, day: date, zone: tzinfo):
+    """Fit complete local days from hourly Recorder counters and house-branch power."""
+    inverter = "sensor.garage_inverter_telemetry_garage_inverter_"
+    tariff = config.tariff
+
+    def supplier(entity, suffix, counter):
+        return entity.removesuffix(suffix).replace("sensor.octopus_energy_", "octopus_energy:", 1) + counter
+
+    counters = (
+        supplier(tariff.import_rates_entity_id, "_fused_day_rates", "_previous_accumulative_consumption"),
+        supplier(tariff.export_rates_entity_id, "_fused_export_day_rates", "_export_previous_accumulative_consumption"),
+        "sensor.ev_charger_energy_meter_energy", "sensor.solar_generation_meter_total_energy",
+        inverter + "total_energy_charged", inverter + "total_energy_discharged",
+    )
+    branch, battery = inverter + "power_grid_total_power", inverter + "battery_power"
+    start = datetime.combine(day - timedelta(days=43), time.min, zone).astimezone(UTC)
+    end = datetime.combine(day - timedelta(days=1), time.min, zone).astimezone(UTC)
+    stats = statistics_during_period(hass, start - timedelta(hours=1), end,
+                                     {*counters, branch, battery}, "hour",
+                                     {"energy": "kWh", "power": "W"}, {"mean", "sum"})
+    series = {}
+    for key in (*counters, branch, battery):
+        field = "sum" if key in counters else "mean"
+        series[key] = {int(row["start"]): row[field] for row in stats.get(key, ()) if row.get(field) is not None}
+    days = defaultdict(list)
+    eff_in = float(config.battery.charge_efficiency)
+    eff_out = float(config.battery.discharge_efficiency)
+    for stamp in range(int(start.timestamp()), int(end.timestamp()), 3600):
+        if any(stamp not in series[key] for key in series) or any(stamp - 3600 not in series[key] for key in counters):
+            continue
+        imp, exp, ev, pv, charged, discharged = (series[k][stamp] - series[k][stamp - 3600] for k in counters)
+        dc = series[battery][stamp] / 1000
+        demand = imp - exp - ev + pv + eff_out * discharged - charged / eff_in
+        shape = max(0., pv - series[branch][stamp] / 1000 - (dc / eff_in if dc > 0 else dc * eff_out))
+        local = datetime.fromtimestamp(stamp, zone)
+        days[local.date()].append((local.hour, demand, shape))
+    totals = [[0.] * 24 for _ in range(2)]
+    counts = [0, 0]
+    for local_day, rows in days.items():
+        if len(rows) != 24 or len({h for h, _, _ in rows}) != 24:
+            continue
+        daily = sum(value for _, value, _ in rows)
+        weight = sum(shape for _, _, shape in rows)
+        if min(daily, weight) <= 0:
+            continue
+        kind = int(local_day.weekday() >= 5)
+        counts[kind] += 1
+        for hour, _, shape in rows:
+            totals[kind][hour] += daily * shape / weight
+    if not all(counts):
+        raise ValueError("insufficient complete weekday and weekend history")
+    profiles = tuple(tuple(Decimal(str(round(v / count, 4))) for v in hours)
+                     for hours, count in zip(totals, counts))
+    _LOGGER.info("Usage profile fitted from %s weekdays and %s weekend days", *counts)
+    return profiles
+
+
+async def _usage_profile(hass: HomeAssistant, config: Config, now: datetime, zone: tzinfo):
+    """Refresh once per local day on the Recorder executor, retaining a usable fit on failure."""
+    day = now.astimezone(zone).date()
+    retry, profile = hass.data.get(_PROFILE_CACHE, (now, _INITIAL_PROFILE))
+    if now >= retry:
+        try:
+            profile = await get_instance(hass).async_add_executor_job(_fit_profile, hass, config, day, zone)
+            hass.data["house_battery_control_profile_fit_date"] = day.isoformat()
+            retry = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(UTC)
+        except Exception:
+            _LOGGER.warning("Usage profile refresh unavailable; retaining last fit and retrying in one hour", exc_info=True)
+            retry = now + timedelta(hours=1)
+        hass.data[_PROFILE_CACHE] = retry, profile
+    return profile
+
+
+def _reserve_margin(params: SimulatorParams, configured: Decimal) -> Energy:
+    """Limit forced-export headroom by deliverable energy before a firm static opening."""
+    for row in params.forecast:
+        if row.import_tariff is TariffClassification.STATIC_OFF_PEAK:
+            if row.interval.start == params.horizon.start:
+                break
+            battery = params.battery_parameters
+            hours = sources._hours(params.horizon.start, row.interval.start)
+            return Energy(min(configured, hours * battery.maximum_discharge_power / battery.discharge_efficiency))
+    return Energy(configured)
 
 
 def _dispatch_intervals(
@@ -100,7 +199,8 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
     zone = dt_util.get_time_zone(hass.config.time_zone)
     if zone is None:
         raise ValueError("unknown Home Assistant timezone")
-    load = sources.forecast_load(now=now, horizon_end=end, timezone=zone)
+    load = sources.forecast_load(now=now, horizon_end=end, timezone=zone,
+                                 profiles=await _usage_profile(hass, config, now, zone))
     solar = await sources.solar_forecast(hass, config.solar.config_entry_id, now)
     boundaries = {now, end}
     for interval in (*imports, *exports, *periods, *smart, *(item.interval for item in (*load, *solar))):
@@ -145,7 +245,7 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
         Power(Decimal("7.4")), periods, EVChargeLimit.UNLIMITED,
     )
     return PlanningRequest(params, State(observation.battery_energy), None,
-                           BatteryPolicy(Energy(battery.reserve_margin_kwh), Price(sources.BATTERY_CYCLE_COST_PER_KWH)))
+                           BatteryPolicy(_reserve_margin(params, battery.reserve_margin_kwh), Price(sources.BATTERY_CYCLE_COST_PER_KWH)))
 
 
 def forecast_reserve(request: PlanningRequest[None]) -> Decimal | None:
