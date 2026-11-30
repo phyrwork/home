@@ -12,7 +12,7 @@ from .refinement import refine
 from ..reference import ControlDomain, ReferencePlanner
 from ..relaxation import relaxed_schedule
 from ..simulator import Simulator
-from .._schedule import effective_schedule
+from .._schedule import physical_schedule
 from ..types import (
     Energy, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval, SimulatedInterval,
 )
@@ -159,5 +159,5 @@ class RelaxationPlanner:
                     break
         if bound is not None and bound > lowest:
             raise ArithmeticError("operating-cost bound exceeds replayed incumbent")
-        best = PlanningResult(None, horizon.start, effective_schedule(best_controls, best_simulation), best_simulation)
+        best = PlanningResult(None, horizon.start, physical_schedule(best_controls, best_simulation, simulator), best_simulation)
         return SearchReport(best, lowest, bound, "unrestricted commands", ideal, count, edges, reached_states)

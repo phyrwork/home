@@ -4,6 +4,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from itertools import groupby
 
+from .simulator import Simulator
 from .types import Interval, Schedule, ScheduleInterval, SimulatedInterval
 
 
@@ -42,5 +43,33 @@ def effective_schedule(commands: Sequence[ScheduleInterval], simulation: Sequenc
                     if row.end.at == command.interval.end:
                         break
             yield replace(command, interval=Interval(start, command.interval.end))
+
+    return coalesce(instructions())
+
+def physical_schedule(commands: Sequence[ScheduleInterval], simulation: Sequence[SimulatedInterval],
+                      simulator: Simulator) -> Schedule:
+    """Publish forced charge only while the physical simulation permits it."""
+    def instructions() -> Iterator[ScheduleInterval]:
+        rows = iter(simulation)
+        for leg in effective_schedule(commands, simulation):
+            charging = leg.forced_battery_power is not None and leg.forced_battery_power > 0
+            reached = False
+            released = False
+            for row in rows:
+                if charging:
+                    reached = reached or row.start.battery_energy >= leg.target_energy
+                    permitted, _ = simulator.grid_charging_permission(row.start)
+                    if not permitted:
+                        # After a permission gap, resuming a completed instruction
+                        # would rearm the target if house demand has drained the battery.
+                        released = reached
+                    if not permitted or released:
+                        yield ScheduleInterval(row.interval, None)
+                    else:
+                        yield replace(leg, interval=row.interval)
+                elif row.start.at == leg.interval.start:
+                    yield leg
+                if row.end.at == leg.interval.end:
+                    break
 
     return coalesce(instructions())
