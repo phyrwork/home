@@ -21,7 +21,7 @@ from custom_components.house_battery_control.planners import Interval
 FIXTURE = Path(__file__).parent / "fixtures/planner_history/recorder/fixed.json.gz"
 EV_POWER = "sensor.ev_charger_energy_meter_power"
 EV_METER = "sensor.ev_charger_energy_meter_energy"
-PV = "sensor.solar_generation_meter_power"
+PV = "sensor.roof_pv_power"
 GRID = "sensor.garage_inverter_telemetry_garage_inverter_power_grid_total_power"
 BATTERY = "sensor.garage_inverter_telemetry_garage_inverter_battery_power"
 ENERGY = "sensor.house_battery_energy"

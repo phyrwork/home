@@ -44,7 +44,7 @@ def _fit_profile(hass: HomeAssistant, config: Config, day: date, zone: tzinfo):
     counters = (
         supplier(tariff.import_rates_entity_id, "_fused_day_rates", "_previous_accumulative_consumption"),
         supplier(tariff.export_rates_entity_id, "_fused_export_day_rates", "_export_previous_accumulative_consumption"),
-        "sensor.ev_charger_energy_meter_energy", "sensor.solar_generation_meter_total_energy",
+        "sensor.ev_charger_energy_meter_energy", "sensor.roof_pv_total_energy",
         inverter + "total_energy_charged", inverter + "total_energy_discharged",
     )
     branch, battery = inverter + "power_grid_total_power", inverter + "battery_power"

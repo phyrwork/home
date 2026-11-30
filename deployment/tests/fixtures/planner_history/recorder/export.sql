@@ -11,7 +11,7 @@ create temp table selected as select metadata_id, entity_id from states_meta whe
  or entity_id glob 'sensor.energy_production_*' or entity_id glob 'sensor.power_highest_peak_time_*'
  or entity_id in ('sensor.energy_current_hour','sensor.energy_next_hour','sensor.power_production_now')
  or entity_id glob 'sensor.ev_charg*'
- or entity_id in ('sensor.solar_generation_meter_daily_energy','sensor.solar_generation_meter_total_energy','sensor.solar_generation_meter_power','sensor.solar_generation_meter_power_raw');
+ or entity_id in ('sensor.roof_pv_daily_energy','sensor.roof_pv_total_energy','sensor.roof_pv_power','sensor.roof_pv_power_raw');
 create temp table bounds as select min(last_updated_ts) as lo,max(last_updated_ts) as hi from states where last_updated_ts>0;
 select json_array('bounds',lo,hi) from bounds;
 select json_array('entity',metadata_id,entity_id) from selected;
