@@ -18,3 +18,27 @@ A sensitivity case gives both planners 18 hours of forecast over the same first 
 For hourly-source data the replay applies the known 6.6p import tariff within the guaranteed local static window. It retains the frozen CSV values for the raw-price counterfactual. Half-hours outside that window can still carry blended hourly estimates. The repricing regression feeds the original forecasts to both planners and independently bills their realised flows at the corrected tariff.
 
 The 2 and 10 November scored windows use the longer 30 October fixture to supply the following 12 hours. For the 19 November failure-day window, a supplementary read-only recorder query supplied 24 half-hours from 21:30 UTC through 09:30 UTC the next day (exclusive). Each power value averages six five-minute means, and rates use the last fused state at or before the midpoint. These additional rows provide forecasts only.
+
+## Early discharge comparison
+
+Run `PYTHONPATH=deployment/files deployment/.venv/bin/python deployment/tests/test_headroom_backtests.py`. Each output row contains the case, policy, the 23:30 and 05:30 checkpoints (operating cost in pence, stored kWh, peak import kWh, dynamic battery charge kWh), then p95 and maximum planning time in seconds. Lower cost is better. Policies share the same half-hour clock and each carries its own battery state from noon to the next 05:30. The forecast rolls forward 24 hours at every decision. Terminal inventory is reported separately.
+
+The four November 2026 captures in `headroom_dispatch.json` retain noon SOC, dispatch vintages sampled at half-hour boundaries, actual dispatch at each half-hour midpoint, five-minute mean roof PV and charger watts, and changes in five-minute midpoint fused import and export prices. Each binary digit represents one half-hour from noon UTC. Publication indices are relative to noon. The fixture excludes entity and account identifiers and historical house-battery commands. The four evening windows start on 24, 27, 28 and 29 November. They do not constitute a continuous four-day replay.
+
+Household demand is modelled at 500 W. Planners assume zero PV and 7.4 kW EV draw in announced dispatches. Unannounced future dynamic periods are absent from the forecast. Static off-peak is 23:30–05:30. The test uses a constant 2 kWh margin, 1p/kWh wear and 95% efficiencies. Historical settlement uses five-minute measured PV and EV energy. Dynamic charge permission is approximated by discounted price, dispatch and charger demand above 1.5 kW. Timing within those bins and the real controller's guard lease are unresolved. Synthetic cases settle their specified flows directly. The stable, surprise and withdrawn high-SOC cases discount the first hour's export price by 0.1p/kWh. The flat-price control removes the discount. The low-reserve control starts at 16% SOC.
+
+Both experimental policies evaluate the additional protected opening discharge with a new relaxation continuation. They score the replayed candidates by integrated energy above the simulated reserve. Option 1 admits only the cheapest forecast witnesses found. Option 2 admits witnesses up to 1p above the cheapest per planning decision. This budget can be spent repeatedly. Differences against the current planner include the additional candidate, while differences between options isolate the premium.
+
+| Operating cost through 05:30 (p) | Current | Equal-cost preference | 1p premium |
+|---|---:|---:|---:|
+| 24 Nov | 413.91 | 413.91 | 413.91 |
+| 27 Nov | 406.77 | 406.77 | 406.77 |
+| 28 Nov | 399.82 | 412.50 | 411.18 |
+| 29 Nov | 316.64 | 311.08 | 311.08 |
+| High SOC, stable | 17.96 | 17.96 | 18.02 |
+| High SOC, surprise | 296.80 | 291.78 | 291.78 |
+| High SOC, withdrawn | 17.96 | 17.96 | 18.02 |
+| Flat export price, surprise | 296.32 | 291.30 | 291.30 |
+| Low reserve, surprise | 465.78 | 461.12 | 461.12 |
+
+On 28 November the first material difference appeared at 15:30. The current planner took 2.65 kWh of dynamic charging in that half-hour. Both experimental policies skipped it, expecting more qualifying time later. They took 2.65 kWh less dynamic charging across the day. At the endpoint the premium arm retained 31.998 kWh and the other two retained 32.154 kWh. On 29 November both preferences reduced peak import from 0.829 to 0.600 kWh. In the high-SOC surprise scenario both preferences took 0.73 kWh more dynamic charging than the current planner and saved 5.02p. All other closing inventories matched within 0.001 kWh.

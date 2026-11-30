@@ -60,3 +60,21 @@ def test_cost_objective_can_choose_peak_import_over_lossy_off_peak_charge() -> N
         scenario = replace(req, simulator_params=params)
         rows = RelaxationPlanner().plan(scenario).simulation
         assert abs(OperatingCost(scenario).peak_import(rows) - int(should_import)) < Decimal("1e-24")
+
+
+def test_surplus_hours_integrates_crossing_and_margin_reset() -> None:
+    from fractions import Fraction
+    from planners import ReserveMarginInterval, Simulator, ScheduleInterval
+    from planners.heuristic.reserve import HouseholdReserve
+    from test_simulator import span
+
+    req = request()
+    params = req.simulator_params
+    params = replace(params, forecast=(replace(params.forecast[0], house_consumption=energy("0")),))
+    req = replace(req, simulator_params=params, reserve_margin=(
+        ReserveMarginInterval(span(0, 30), energy("0"), energy("8")),
+        ReserveMarginInterval(span(30, 60), energy("2"), energy("2")),
+    ))
+    rows = Simulator(params).step(req.initial_simulation_state, ScheduleInterval(params.horizon, None))
+    # First 15 minutes form a triangle with a 4 kWh peak, then 30 minutes at 2 kWh.
+    assert HouseholdReserve(req).surplus_hours(list(rows)) == Fraction(3, 2)

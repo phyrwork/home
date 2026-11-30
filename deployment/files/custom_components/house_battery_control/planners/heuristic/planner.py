@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
@@ -15,7 +16,7 @@ from ..relaxation import relaxed_schedule
 from ..simulator import Simulator
 from .._schedule import physical_schedule
 from ..types import (
-    Energy, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval, SimulatedInterval,
+    Energy, Interval, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval, SimulatedInterval,
 )
 
 
@@ -47,6 +48,30 @@ class SearchReport:
         return None if self.lower_bound is None else self.cost - self.lower_bound
 
 
+def opening_continuation(request: PlanningRequest[None], simulation: tuple[SimulatedInterval, ...],
+                         power: Power | None, target: Energy | None) -> Schedule:
+    """Protect and simulate the first forecast interval, then solve the remaining relaxation."""
+    params = request.simulator_params
+    horizon = params.horizon
+    end = min(horizon.end, next(r.interval.end for r in params.forecast if r.interval.end > horizon.start))
+    opening = ScheduleInterval(Interval(horizon.start, end), power, target)
+    protected = HouseholdReserve(request).protect((opening,), list(simulation))
+    state = request.initial_simulation_state
+    simulator = Simulator(params)
+    for leg in protected:
+        state = simulator.step(state, leg)[-1].end
+    tail = relaxed_schedule(request, initial=state)[1] if end < horizon.end else ()
+    return (*protected, *tail)
+
+
+def discharge_continuation(request: PlanningRequest[None], simulation: tuple[SimulatedInterval, ...]) -> Iterator[Schedule]:
+    """Yield a protected discharge opening when the inverter has an installable floor."""
+    battery = request.simulator_params.battery_parameters
+    floor = battery.discharge_targets.at_least(battery.minimum_energy)
+    if floor is not None:
+        yield opening_continuation(request, simulation, Power(battery.maximum_discharge_power.copy_negate()), floor)
+
+
 class RelaxationPlanner:
     """Minimise operating cost over a finite command domain or search unrestricted controls.
 
@@ -59,6 +84,7 @@ class RelaxationPlanner:
         self,
         *,
         domain: ControlDomain | None = None,
+        early_discharge_premium: Fraction | None = None,
         max_cost_gap: Fraction = Fraction(0),
         refinement_edges: int = 120,
         local_search_intervals: int = 8,
@@ -66,6 +92,8 @@ class RelaxationPlanner:
         """Configure the search and its acceptance criterion.
 
         Args:
+            early_discharge_premium: Maximum GBP per plan above the cheapest witness for
+                reducing surplus energy-hours. Zero breaks cost ties. None disables the preference.
             domain: Finite command menu to search exhaustively, if supplied.
             max_cost_gap: Stop refining once the remaining gap is within this amount in GBP.
             refinement_edges: Simulator evaluations available for graph refinement.
@@ -73,17 +101,24 @@ class RelaxationPlanner:
         """
         if max_cost_gap < 0 or refinement_edges < 0 or local_search_intervals < 0:
             raise ValueError("cost gap and refinement budget must be nonnegative")
+        if early_discharge_premium is not None and (early_discharge_premium < 0 or domain is not None):
+            raise ValueError("early discharge requires unrestricted search and a nonnegative premium")
+        self._premium = early_discharge_premium
         self._max_cost_gap = max_cost_gap
         self._refinement_edges = refinement_edges
         self._local_search_intervals = local_search_intervals
         self._reference = ReferencePlanner(domain) if domain is not None else None
 
+    def _alternatives(self, request: PlanningRequest[None], simulation: tuple[SimulatedInterval, ...]) -> Iterator[Schedule]:
+        if self._premium is not None:
+            yield from discharge_continuation(request, simulation)
+
     def plan(self, request: PlanningRequest[None]) -> PlanningResult[None]:
-        """Return the cheapest feasible schedule found."""
+        """Return the selected feasible schedule under the configured cost allowance."""
         return self.search(request).result
 
     def search(self, request: PlanningRequest[None]) -> SearchReport:
-        """Return the cheapest verified witness found, with its certificate scope."""
+        """Return the selected replayed witness and the scope of its operating-cost bound."""
         if self._reference is not None:
             outcome = self._reference.search(request)
             return SearchReport(outcome.result, outcome.cost, outcome.cost, "finite command domain",
@@ -109,6 +144,7 @@ class RelaxationPlanner:
         winning_schedule: Schedule = ()
         lowest: Fraction | None = None
         count = edges = 0
+        eligible: dict[Schedule, tuple[Fraction, tuple[SimulatedInterval, ...]]] = {}
 
         def replay(schedule: Schedule) -> list[SimulatedInterval]:
             rows = []
@@ -126,6 +162,8 @@ class RelaxationPlanner:
             if protected != schedule:
                 rows = replay(protected)
             cost = score(rows)
+            if self._premium is not None and (lowest is None or cost <= lowest + self._premium):
+                eligible[protected] = (cost, tuple(rows))
             count += 1
             edges += len(schedule)
             if (lowest is None or cost < lowest
@@ -169,6 +207,13 @@ class RelaxationPlanner:
                             break
                 if meets_cost_gap(lowest):
                     break
+        for alternative in self._alternatives(request, best_simulation):
+            consider(alternative)
+        if self._premium is not None:
+            shortlist = [(schedule, cost, rows) for schedule, (cost, rows) in eligible.items()
+                         if cost <= lowest + self._premium]
+            winning_schedule, lowest, best_simulation = min(shortlist, key=lambda item: (
+                protection.surplus_hours(list(item[2])), item[1], len(item[0])))
         if bound is not None and bound > lowest:
             raise ArithmeticError("operating-cost bound exceeds replayed incumbent")
         best = PlanningResult(None, horizon.start, physical_schedule(winning_schedule, best_simulation, simulator), best_simulation)
