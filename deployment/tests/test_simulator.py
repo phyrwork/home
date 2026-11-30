@@ -152,6 +152,12 @@ def test_ev_finishes_but_permission_survives_until_settlement_boundary() -> None
     assert expired.battery_charge == 0 and expired.battery_discharge == 1
     resumed = Simulator(req.simulator_params).step(charging_ev.end, ScheduleInterval(span(12, 60), power("2"), energy("10")))
     assert resumed == (qualified, expired)
+    from planners._schedule import physical_schedule
+
+    command = ScheduleInterval(span(0, 60), power("2"), energy("10"))
+    assert physical_schedule((command,), (charging_ev, qualified, expired), Simulator(req.simulator_params)) == (
+        replace(command, interval=span(0, 30)), ScheduleInterval(span(30, 60), None),
+    )
 
 
 def test_ev_can_charge_without_house_battery_window() -> None:
@@ -637,3 +643,24 @@ def test_schedule_coalescing_preserves_control_data_and_gaps() -> None:
 
     commands = (charge(0, 10, "6"), charge(10, 20, "6"), charge(20, 30, "7"), charge(40, 50, "7"))
     assert coalesce(commands) == (charge(0, 20, "6"), *commands[2:])
+
+
+@pytest.mark.parametrize(("target", "resumes"), [("10", True), ("5.1", False)])
+def test_permission_return_only_resumes_an_unfinished_charge(target: str, resumes: bool) -> None:
+    from planners._schedule import physical_schedule
+
+    req = request()
+    windows = tuple(GridChargingWindow(period, True) for period in (span(0, 15), span(45, 60)))
+    simulator = Simulator(replace(req.simulator_params, grid_charging_windows=windows))
+    command = ScheduleInterval(span(0, 60), power("4"), energy(target))
+    initial = req.initial_simulation_state
+    simulated = simulator.step(initial, command)
+    schedule = physical_schedule((command,), simulated, simulator)
+    expected = [replace(command, interval=span(0, 15)), ScheduleInterval(span(15, 45 if resumes else 60), None)]
+    if resumes:
+        expected.append(replace(command, interval=span(45, 60)))
+    assert schedule == tuple(expected)
+    state = initial
+    for leg in schedule:
+        state = simulator.step(state, leg)[-1].end
+    assert state == simulated[-1].end

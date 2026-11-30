@@ -8,7 +8,7 @@ from enum import Enum
 
 from ..errors import PlanningRequestError
 from ..simulator import Simulator, _limit_time
-from .._schedule import effective_schedule
+from .._schedule import physical_schedule
 from ..types import (
     Energy, Interval, Observation, PlanningRequest, PlanningResult, Power, Schedule, ScheduleInterval,
     SimulatedInterval,
@@ -303,4 +303,4 @@ class LegacyPlanner:
             if state.at < params.horizon.end:
                 decision = _decide(request, self._duration, state.at,
                                    Observation(state.battery_energy, state.at), decision.state)
-        return PlanningResult(live_state, params.horizon.start, effective_schedule(controls, simulation), tuple(simulation))
+        return PlanningResult(live_state, params.horizon.start, physical_schedule(controls, simulation, simulator), tuple(simulation))

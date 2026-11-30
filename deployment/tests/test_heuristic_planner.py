@@ -13,3 +13,29 @@ def test_plan_returns_feasible_result_with_open_cost_gap() -> None:
     report = planner.search(req)
     assert report.gap is not None and report.gap > 0
     assert planner.plan(req) == report.result
+
+
+def test_charge_candidate_spanning_end_of_off_peak_emits_unforced_at_expiry(monkeypatch) -> None:
+    from test_simulator import power, span
+    from planners import GridChargingWindow, Price, ScheduleInterval, Simulator, TariffClassification
+    from decimal import Decimal
+
+    req = request()
+    params = req.simulator_params
+    cheap = replace(params.forecast[0], interval=span(0, 30), import_price=Price(Decimal("-0.15")),
+                    import_tariff=TariffClassification.STATIC_OFF_PEAK)
+    peak = replace(params.forecast[0], interval=span(30, 60))
+    params = replace(params, forecast=(cheap, peak), grid_charging_windows=(GridChargingWindow(cheap.interval, True),))
+    req = replace(req, simulator_params=params)
+    candidate = ScheduleInterval(params.horizon, power("4"), energy("10"))
+    monkeypatch.setattr("planners.heuristic.planner.relaxed_schedule", lambda _: (None, (candidate,)))
+    result = RelaxationPlanner(refinement_edges=0, local_search_intervals=0).plan(req)
+    assert result.schedule == (replace(candidate, interval=cheap.interval), ScheduleInterval(peak.interval, None))
+    simulator = Simulator(params)
+    state = req.initial_simulation_state
+    replay = []
+    for leg in result.schedule:
+        rows = simulator.step(state, leg)
+        replay.extend(rows)
+        state = rows[-1].end
+    assert tuple(replay) == result.simulation == simulator.step(req.initial_simulation_state, candidate)
