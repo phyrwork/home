@@ -62,7 +62,7 @@ class ControlDomain:
             for target in targets:
                 if not isinstance(target, Decimal) or not target.is_finite() or allowed.at_most(target) != target:
                     raise PlanningRequestError("target is not installable for this direction")
-        reserve = Fraction(battery.minimum_energy) + Fraction(request.battery_policy.reserve_margin)
+        reserve = Fraction(battery.minimum_energy) + min(request.margin_at(t) for t in self.times[:-1])
         commands = []
         for power in self.powers:
             if not power:
@@ -136,6 +136,8 @@ class ReferencePlanner:
                 for j in range(len(times) - 1, i, -1):
                     interval = Interval(times[i], times[j])
                     for power, target in modes:
+                        if power is not None and power < 0 and Fraction(target) < Fraction(params.battery_parameters.minimum_energy) + request.margin_at(interval.start):
+                            continue
                         command = ScheduleInterval(interval, power, target)
                         rows = simulator.step(state, command)
                         simulated += 1
@@ -149,6 +151,8 @@ class ReferencePlanner:
                         if j == len(times) - 1 and (incumbent is None or total < incumbent):
                             incumbent = total
 
+        if not layers[-1]:
+            raise InfeasiblePlanError("no schedule satisfies the discharge margin")
         label = min(layers[-1].values(), key=lambda entry: entry.cost)
         best = label.cost
         commands = []

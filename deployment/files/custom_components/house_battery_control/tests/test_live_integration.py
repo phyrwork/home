@@ -232,7 +232,7 @@ async def test_midday_pv_preserves_export_and_shifts_charging_on_full_lookahead(
         monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast", AsyncMock(return_value=pv))
         auth = ctrl._guard.observe(hass, guard, now)
         req = await planning_request(hass, settings, ctrl.inverter.observe(), auth)
-        assert req.simulator_params.horizon.end == now + timedelta(hours=12)
+        assert req.simulator_params.horizon.end == now + timedelta(hours=14)
         assert sum(row.pv_generation for row in req.simulator_params.forecast) == Decimal(sunny_wh) / 1000
         result = await hass.async_add_executor_job(ctrl.planner.plan, req)
         early = [row for row in result.simulation if row.start.at < now + timedelta(minutes=30)]

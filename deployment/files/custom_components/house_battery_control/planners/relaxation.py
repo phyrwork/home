@@ -192,13 +192,12 @@ def _schedule(request: PlanningRequest[T], slabs: list[_Slab], changes: list[Fra
     simulator = Simulator(request.simulator_params)
     battery = request.simulator_params.battery_parameters
     full = battery.charge_targets.at_most(battery.battery_capacity)
-    reserve = Energy(battery.minimum_energy + request.battery_policy.reserve_margin)
-    floor = battery.discharge_targets.at_least(reserve)
     state = initial
     controls = []
     for slab, change in zip(slabs, changes, strict=True):
         pending = _pulses(slab, change)
         while state.at < slab.interval.end:
+            floor = battery.discharge_targets.at_least(Fraction(battery.minimum_energy) + request.margin_at(state.at))
             # Use discharge first when possible. If the floor binds switch
             # to charging, then use the remaining discharge time in this slab.
             for index, (mode, ticks) in enumerate(pending):

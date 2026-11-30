@@ -82,4 +82,56 @@ async def test_margin_uses_firm_opening_and_observed_discharge_power(hass, freez
     monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
                         AsyncMock(return_value=solar(now)))
     request = await planning_request(hass, settings, ctrl.inverter.observe(), ChargeAuthorization(now))
-    assert request.battery_policy.reserve_margin == Decimal(expected)
+    assert request.margin_energy_at(request.simulator_params.horizon.start) == Decimal(expected)
+
+
+def test_morning_plan_projects_household_floor_and_evening_margin(monkeypatch):
+    """Replay the recorded 07:58 totals, with 0.095 kWh of load in the final five minutes."""
+    from custom_components.house_battery_control.live_inputs import _reserve_margin
+    from custom_components.house_battery_control.planners import (
+        BatteryParameters, BatteryPolicy, Efficiency, Energy, EnergyTargetRange, ForecastInterval,
+        Observation, PlanningRequest, Power, Price, RelaxationPlanner, ScheduleInterval, Simulator,
+        SimulatorParams, State,
+    )
+
+    at = lambda h, m: datetime(2026, 11, 30, h, m, tzinfo=UTC)
+    morning, stop, late, opening, end = at(7, 58), at(9, 30), at(23, 25), at(23, 30), at(23, 59)
+    horizon = Interval(morning, end)
+    floor, capacity = Energy(Decimal("3.21536")), Energy(Decimal("32.1536"))
+    grid = EnergyTargetRange(floor, capacity, Energy(Decimal(".321536")))
+    power, eff = Power(Decimal("5.27")), Efficiency(Decimal(".95"))
+    battery = BatteryParameters(capacity, floor, power, power, eff, eff, grid, grid)
+    needed = Decimal("6.75820826506223")
+    periods = [(morning, stop, Decimal(".4")), (stop, late, needed * eff - Decimal(".495")),
+               (late, opening, Decimal(".095")), (opening, end, Decimal(0))]
+    forecast = tuple(ForecastInterval(Interval(a, b), Energy(Decimal(0)), Energy(load), Price(Decimal(".27")),
+                                      Price(Decimal(".12")), TariffClassification.STATIC_OFF_PEAK if a == opening
+                                      else TariffClassification.PEAK) for a, b, load in periods)
+    params = SimulatorParams(horizon, battery, forecast, (), None, Power(Decimal("7.4")), ())
+    request = PlanningRequest(params, State(Observation(Energy(Decimal("20.578304")), morning)), None,
+                              BatteryPolicy(Price(Decimal(".0165"))), reserve_margin=_reserve_margin(params, Decimal(2)))
+    assert request.margin_energy_at(morning) == 2
+    assert abs(request.margin_energy_at(late) - Decimal("0.4622807")) < Decimal(".000001")
+    assert request.margin_energy_at(opening) == 2
+    candidate = tuple(ScheduleInterval(Interval(a, b), Power(-power), floor) if a in (morning, late)
+                      else ScheduleInterval(Interval(a, b), None) for a, b, _ in periods)
+    monkeypatch.setattr("custom_components.house_battery_control.planners.heuristic.planner.relaxed_schedule",
+                        lambda _: (None, candidate))
+    result = RelaxationPlanner(refinement_edges=0, local_search_intervals=0).plan(request)
+    assert result.schedule[0].target_energy == Decimal("12.218368")
+    evening = next(leg for leg in result.schedule if leg.interval.start <= late < leg.interval.end)
+    assert evening.target_energy == Decimal("3.858432")
+    state = request.initial_simulation_state
+    simulator = Simulator(params)
+    replay = []
+    for leg in result.schedule:
+        replay.extend(simulator.step(state, leg))
+        state = replay[-1].end
+    assert tuple(replay) == result.simulation
+    assert sum(row.grid_import for row in replay if row.start.at < opening) == 0
+
+    monkeypatch.undo()
+    actual = RelaxationPlanner().plan(request)
+    assert sum(row.grid_import for row in actual.simulation if row.start.at < opening) == 0
+    assert actual.schedule[0].forced_battery_power == -power
+    assert actual.schedule[0].target_energy == Decimal("12.218368")

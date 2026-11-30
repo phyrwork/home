@@ -127,7 +127,7 @@ def controls(request: PlanningRequest[T], minute: Minute, energy: Fraction) -> t
                 choices.append(ScheduleInterval(minute.interval, battery.maximum_charge_power, target))
     if energy > minute.minimum:
         targets = battery.discharge_targets
-        reserve = minute.minimum + Fraction(request.battery_policy.reserve_margin)
+        reserve = minute.minimum + request.margin_at(minute.interval.start)
         reach = max(reserve, energy - minute.discharge / minute.discharge_efficiency)
         step, origin = Fraction(targets.step), Fraction(targets.minimum)
         low = max(reserve, min(Fraction(targets.maximum), origin + floor((reach - origin) / step) * step))

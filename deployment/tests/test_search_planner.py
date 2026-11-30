@@ -16,7 +16,7 @@ try:
 finally:
     sys.path.pop(0)
 
-from test_simulator import energy, power, request, span
+from test_simulator import constant_margin, energy, power, request, span
 
 
 def test_unrestricted_vs_finite_signed_export_and_reserve() -> None:
@@ -30,7 +30,7 @@ def test_unrestricted_vs_finite_signed_export_and_reserve() -> None:
                                replace(base, house_consumption=energy("0"), export_price=Price(Decimal(".5")),
                                        interval=span(30, 60))))
     req = replace(req, simulator_params=params,
-                  battery_policy=replace(req.battery_policy, reserve_margin=energy("3.03"),
+                  reserve_margin=constant_margin(params.horizon, "3.03"), battery_policy=replace(req.battery_policy,
                                          cycle_cost=Price(Decimal(".1"))))
     search = StateSpacePlanner().search(req)
     assert search.cost == search.lower_bound
@@ -140,7 +140,7 @@ def test_rescaling_tariffs_and_wear_preserves_optimum() -> None:
                     import_price=Price(Decimal(-1)), export_price=Price(Decimal(4)))
     later = replace(base, interval=span(30, 60), house_consumption=energy("1"))
     req = replace(req, state=replace(req.state, battery_energy=replace(req.state.battery_energy, value=energy("1"))),
-                  battery_policy=replace(req.battery_policy, reserve_margin=energy("2")),
+                  reserve_margin=constant_margin(req.simulator_params.horizon, "2"),
                   simulator_params=replace(params, forecast=(cheap, later),
                                            grid_charging_windows=(GridChargingWindow(cheap.interval, True),)))
     planner = StateSpacePlanner()

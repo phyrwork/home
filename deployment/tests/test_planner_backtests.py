@@ -18,7 +18,7 @@ from custom_components.house_battery_control.planners import (
 )
 from custom_components.house_battery_control.planners.legacy import CycleMemory
 from custom_components.house_battery_control.planners.search import StateSpacePlanner
-from planner_backtest import EV, DYNAMIC, OVERNIGHT, PEAK, PLANNER, HistoricalSlot, Score, TerminalTarget, history_slots, score
+from planner_backtest import historical_margin, EV, DYNAMIC, OVERNIGHT, PEAK, PLANNER, HistoricalSlot, Score, TerminalTarget, history_slots, score
 
 D = Decimal
 START = datetime.fromisoformat("2026-09-22T16:00:00+01:00")
@@ -52,7 +52,7 @@ def equipment(capacity: str, charge: str, discharge: str, efficiency: str) -> Ba
 def initial_request(params: SimulatorParams, stored: str, ev: EVState | None) -> PlanningRequest[CycleMemory]:
     now = params.horizon.start
     return PlanningRequest(params, State(Observation(Energy(D(stored)), now)),
-                           ev, BatteryPolicy(Energy(D("0")), WEAR))
+                           ev, BatteryPolicy(WEAR))
 
 
 ARBITRAGE_TARGET = TerminalTarget(Energy(D("10")), START + timedelta(hours=2))
@@ -288,7 +288,7 @@ def historical_trace(
     targets = EnergyTargetRange(minimum, capacity, step)
     battery = BatteryParameters(capacity, minimum, Power(D(5)), Power(D(5)), Efficiency(D(".95")),
                                 Efficiency(D(".95")), targets, targets)
-    policy = BatteryPolicy(Energy(D(2)), Price(D(".0165")))
+    policy = BatteryPolicy(Price(D(".0165")))
     stored = Energy(capacity * soc / 100)
     previous = None
     realised = []
@@ -308,7 +308,7 @@ def historical_trace(
             params = SimulatorParams(Interval(now, until), battery, forecast_rows, windows,
                                      EV, Power(D("7.5")), opportunities, ev_charge_limit=EVChargeLimit.UNLIMITED)
             request = PlanningRequest(params, State(Observation(stored, now)),
-                                      None, policy, previous)
+                                      None, policy, previous, historical_margin(params.horizon))
             if planner is None:
                 first = ScheduleInterval(slot.forecast.interval, None)
             else:

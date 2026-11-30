@@ -17,7 +17,7 @@ try:
 finally:
     sys.path.pop(0)
 
-from test_simulator import energy, power, request
+from test_simulator import constant_margin, energy, power, request
 
 
 def operating_cost(req: PlanningRequest, schedule: Schedule) -> Fraction:
@@ -56,7 +56,7 @@ def test_refinement_respects_equipment_power_settings() -> None:
 @pytest.mark.parametrize("budget", [0, 1, 2, 9, 33])
 def test_feasible_seed_preserved_and_reserve_barrier_enforced(budget: int) -> None:
     req = request()
-    req = replace(req, battery_policy=replace(req.battery_policy, reserve_margin=energy("3.03")))
+    req = replace(req, reserve_margin=constant_margin(req.simulator_params.horizon, "3.03"))
     seed = (ScheduleInterval(req.simulator_params.horizon, None),)
     result, _, edges = refine(req, seed, budget)
     assert edges <= budget

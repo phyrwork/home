@@ -12,7 +12,7 @@ from custom_components.house_battery_control.config import BatteryConfig
 from custom_components.house_battery_control.model import SlotDirection
 from custom_components.house_battery_control.planner import Plan
 from custom_components.house_battery_control.planners import (
-    BatteryParameters, BatteryPolicy, Efficiency, Energy, EnergyTargetRange, ForecastInterval,
+    BatteryParameters, BatteryPolicy, ReserveMarginInterval, Efficiency, Energy, EnergyTargetRange, ForecastInterval,
     GridChargingWindow, Interval, Observation, PlanningRequest, PlanningResult, Power, Price,
     SimulationState, Simulator, SimulatorParams, State, TariffClassification,
 )
@@ -49,9 +49,10 @@ def compare_decision(
     stored = Energy(unit * soc)
     # Both original replays inject a reserve. Encode that same floor with
     # zero net load rather than inventing an unrecorded household forecast.
-    policy = BatteryPolicy(Energy(reserve - config.minimum_energy_kwh), Price(Decimal(".0165")))
+    margin = Energy(reserve - config.minimum_energy_kwh)
+    policy = BatteryPolicy(Price(Decimal(".0165")))
     request = PlanningRequest(params, State(Observation(stored, sample)),
-                              None, policy, previous)
+                              None, policy, previous, (ReserveMarginInterval(horizon, margin, margin),))
     decision = first_decision(request, duration)
     assert plan.issue is None and plan.intent is not None
     for leg, old in zip(decision.schedule, plan.intent.segments, strict=True):

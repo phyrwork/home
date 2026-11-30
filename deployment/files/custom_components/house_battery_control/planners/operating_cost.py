@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from fractions import Fraction
 from typing import TypeVar
 
-from .types import PlanningRequest, SimulatedInterval
+from .types import PlanningRequest, SimulatedInterval, TariffClassification
 
 T = TypeVar("T")
 
@@ -19,6 +19,7 @@ class OperatingCost:
         self._starts = [row.interval.start for row in params.forecast]
         self._prices = [(Fraction(row.import_price), Fraction(row.export_price))
                         for row in params.forecast]
+        self._peak = [row.import_tariff is TariffClassification.PEAK for row in params.forecast]
         self._wear = Fraction(request.battery_policy.cycle_cost) / Fraction(
             params.battery_parameters.discharge_efficiency
         )
@@ -31,3 +32,8 @@ class OperatingCost:
             total += Fraction(row.grid_import) * buy - Fraction(row.grid_export) * sell
             total += Fraction(row.battery_discharge) * self._wear
         return total
+
+    def peak_import(self, rows: Iterable[SimulatedInterval]) -> Fraction:
+        """Sum simulated grid imports during forecast peak periods, in kWh."""
+        return sum((Fraction(row.grid_import) for row in rows if row.grid_import
+                    and self._peak[bisect_right(self._starts, row.start.at) - 1]), Fraction(0))

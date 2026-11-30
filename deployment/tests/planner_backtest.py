@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from custom_components.house_battery_control.planners import (
-    BatteryParameters, BatteryPolicy, Efficiency, Energy, EnergyTargetRange, EVParameters,
+    BatteryParameters, BatteryPolicy, ReserveMarginInterval, Efficiency, Energy, EnergyTargetRange, EVParameters,
     ForecastInterval, Interval, LegacyPlanner, Power, Price, SimulatedInterval,
     SimulatorParams, TariffClassification,
 )
@@ -22,7 +22,7 @@ RESERVE = Energy(HOUSE_CAPACITY / 10)
 TARGETS = EnergyTargetRange(RESERVE, HOUSE_CAPACITY, Energy(HOUSE_CAPACITY / 100))
 HOUSE = BatteryParameters(HOUSE_CAPACITY, RESERVE, Power(Decimal(5)), Power(Decimal(5)),
                           Efficiency(Decimal(".95")), Efficiency(Decimal(".95")), TARGETS, TARGETS)
-POLICY = BatteryPolicy(Energy(Decimal(2)), Price(Decimal(".0165")))
+POLICY = BatteryPolicy(Price(Decimal(".0165")))
 CHEAP, PEAK_PRICE = Price(Decimal(".066")), Price(Decimal(".36294"))
 
 
@@ -114,3 +114,8 @@ def history_slots(source: str, start: datetime, end: datetime, *, raw_hourly_rat
     assert len(slots) == (end - start) // timedelta(minutes=30)
     assert all(s.forecast.interval.start == start + i * timedelta(minutes=30) for i, s in enumerate(slots))
     return slots
+
+
+def historical_margin(horizon: Interval) -> tuple[ReserveMarginInterval, ...]:
+    """Historical comparison fixtures use a fixed two kWh margin."""
+    return (ReserveMarginInterval(horizon, Energy(Decimal(2)), Energy(Decimal(2))),)

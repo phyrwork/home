@@ -16,7 +16,7 @@ def test_every_audited_suffix_contains_independent_minimum(offset: int) -> None:
     request = small_request(offset)
     slices = tuple(minutes(request))
     battery = request.simulator_params.battery_parameters
-    floor = battery.discharge_targets.at_least(battery.minimum_energy + request.battery_policy.reserve_margin)
+    floor = battery.discharge_targets.at_least(battery.minimum_energy + request.margin_energy_at(request.simulator_params.horizon.start))
     opening = Fraction(request.state.battery_energy.value)
     improved = suffix_bounds(slices, opening, Fraction(floor))
     original = base_bounds(slices, opening)

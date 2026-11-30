@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files/custom_components/house_battery_control"))
 try:
     from planners import (
-        BatteryParameters, BatteryPolicy, Simulator, SimulatorParams, Efficiency, Energy, EVChargeLimit, EVParameters,
+        BatteryParameters, BatteryPolicy, ReserveMarginInterval, Simulator, SimulatorParams, Efficiency, Energy, EVChargeLimit, EVParameters,
         EVState, ForecastInterval, GridChargingWindow, Interval, PlanningRequest, Power, Price,
         ScheduleInterval, SimulatedInterval, SimulationState, State, Observation, EnergyTargetRange, TariffClassification, PlanningResult,
     )
@@ -34,6 +34,10 @@ def power(value: str) -> Power:
     return Power(Decimal(value))
 
 
+def constant_margin(horizon: Interval, value: str) -> tuple[ReserveMarginInterval, ...]:
+    return (ReserveMarginInterval(horizon, energy(value), energy(value)),)
+
+
 def request(charge: str = "4", discharge: str = "4") -> PlanningRequest[None]:
     horizon = span(0, 60)
     price = Price(Decimal("0.1"))
@@ -48,7 +52,7 @@ def request(charge: str = "4", discharge: str = "4") -> PlanningRequest[None]:
         grid_charging_windows=(), ev_parameters=None, ev_charging_power=power("7.4"), ev_charging_intervals=(),
     )
     return PlanningRequest(simulator_params=params, state=State(Observation(energy("5"), START)),
-                           ev_state=None, battery_policy=BatteryPolicy(energy("0"), price))
+                           ev_state=None, battery_policy=BatteryPolicy(price))
 
 
 def run(req: PlanningRequest[None], forced: Power | None) -> tuple[SimulatedInterval, ...]:
@@ -338,7 +342,7 @@ def test_legacy_below_floor_observation_cannot_discharge(forced: Power | None) -
 def test_legacy_dynamic_reserve_does_not_raise_unforced_floor() -> None:
     req = request()
     req = replace(req, state=replace(req.state, battery_energy=Observation(energy("2"), START)),
-                  battery_policy=replace(req.battery_policy, reserve_margin=energy("2")))
+                  reserve_margin=constant_margin(req.simulator_params.horizon, "2"))
     supplying, depleted = run(req, None)
     assert supplying.battery_discharge == Decimal(".9")
     assert supplying.end.battery_energy == depleted.end.battery_energy == req.simulator_params.battery_parameters.minimum_energy
@@ -490,7 +494,7 @@ def test_projection_starts_cycle_when_its_future_recharge_becomes_authorized() -
     forecast = replace(params.forecast[0], house_consumption=energy("0"), import_price=Price(Decimal(0)),
                        import_tariff=TariffClassification.DYNAMIC_OFF_PEAK)
     req = replace(base, state=State(Observation(energy("10"), START)),
-                  battery_policy=BatteryPolicy(energy("8.9"), Price(Decimal(0))),
+                  reserve_margin=constant_margin(params.horizon, "8.9"), battery_policy=BatteryPolicy(Price(Decimal(0))),
                   simulator_params=replace(params, forecast=(forecast,),
                                            grid_charging_windows=(GridChargingWindow(span(30, 60), True),)))
     result = LegacyPlanner(timedelta(minutes=10)).plan(req)
@@ -664,3 +668,22 @@ def test_permission_return_only_resumes_an_unfinished_charge(target: str, resume
     for leg in schedule:
         state = simulator.step(state, leg)[-1].end
     assert state == simulated[-1].end
+
+
+def test_margin_curve_interpolation_coverage_and_reset() -> None:
+    from fractions import Fraction
+
+    req = request()
+    full = ReserveMarginInterval(span(0, 30), energy("2"), energy("2"))
+    taper = ReserveMarginInterval(span(30, 50), energy("2"), energy("0"))
+    reset = ReserveMarginInterval(span(50, 60), energy("2"), energy("2"))
+    planned = replace(req, reserve_margin=(full, taper, reset))
+    assert planned.margin_at(span(0, 45).end) == Fraction(1, 2)
+    assert planned.margin_at(reset.interval.start) == 2
+    assert planned.margin_at(reset.interval.end) == 2
+    with pytest.raises(ValueError, match="cover"):
+        replace(req, reserve_margin=(taper, reset))
+    with pytest.raises(ValueError, match="contiguous"):
+        replace(req, reserve_margin=(full, reset))
+    with pytest.raises(ValueError, match="non-negative"):
+        replace(taper, end_margin=energy("-1"))

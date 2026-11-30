@@ -39,3 +39,24 @@ def test_charge_candidate_spanning_end_of_off_peak_emits_unforced_at_expiry(monk
         replay.extend(rows)
         state = rows[-1].end
     assert tuple(replay) == result.simulation == simulator.step(req.initial_simulation_state, candidate)
+
+
+def test_cost_objective_can_choose_peak_import_over_lossy_off_peak_charge() -> None:
+    from decimal import Decimal
+    from test_simulator import span
+    from planners import GridChargingWindow, Price, TariffClassification
+    from planners.operating_cost import OperatingCost
+
+    req = request()
+    req = replace(req, state=replace(req.state, battery_energy=replace(req.state.battery_energy, value=energy("1"))))
+    row = req.simulator_params.forecast[0]
+    early = replace(row, interval=span(0, 30), house_consumption=energy("0"),
+                    import_tariff=TariffClassification.STATIC_OFF_PEAK, export_price=Price(Decimal(0)))
+    later = replace(row, interval=span(30, 60), house_consumption=energy("1"),
+                    import_price=Price(Decimal(".27")), export_price=Price(Decimal(0)))
+    for price, should_import in [(".01", False), (".26", True)]:
+        params = replace(req.simulator_params, forecast=(replace(early, import_price=Price(Decimal(price))), later),
+                         grid_charging_windows=(GridChargingWindow(early.interval, True),))
+        scenario = replace(req, simulator_params=params)
+        rows = RelaxationPlanner().plan(scenario).simulation
+        assert abs(OperatingCost(scenario).peak_import(rows) - int(should_import)) < Decimal("1e-24")

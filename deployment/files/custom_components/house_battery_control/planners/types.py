@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 from fractions import Fraction
@@ -63,15 +63,12 @@ class State:
 
 @dataclass(frozen=True, slots=True)
 class BatteryPolicy:
-    """Battery reserve and economic assumptions used in planning.
+    """Economic assumptions used in planning.
 
     Raises:
         TypeError: A policy value is not a Decimal.
         ValueError: A policy value is negative or non-finite.
     """
-
-    reserve_margin: Energy
-    """Additional stored energy retained above the calculated requirement."""
 
     cycle_cost: Price
     """Battery wear cost per kWh of stored energy discharged."""
@@ -109,7 +106,7 @@ class EnergyTargetRange:
         if not 0 <= self.minimum <= self.maximum or self.step <= 0:
             raise ValueError("invalid target range bounds or step")
 
-    def at_least(self, floor: Energy) -> Energy | None:
+    def at_least(self, floor: Energy | Fraction) -> Energy | None:
         """Return the smallest installable target meeting the floor, if any."""
         steps = max(0, -((Fraction(self.minimum) - Fraction(floor)) // Fraction(self.step)))
         target = Energy(exact_decimal(Fraction(self.minimum) + steps * Fraction(self.step)))
@@ -517,6 +514,32 @@ Schedule: TypeAlias = tuple[ScheduleInterval, ...]
 
 
 @dataclass(frozen=True, slots=True)
+class ReserveMarginInterval:
+    """Linearly interpolated stored energy set aside for unexpected demand."""
+
+    interval: Interval
+    """Time range covered by this margin."""
+    start_margin: Energy
+    """Margin at the start, in kWh."""
+    end_margin: Energy
+    """Limiting margin at the end, in kWh."""
+
+    def __post_init__(self) -> None:
+        for value in (self.start_margin, self.end_margin):
+            if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+                raise ValueError("reserve margins must be finite non-negative energies")
+
+    def at(self, at: datetime) -> Fraction:
+        """Return the exact interpolated margin within this interval."""
+        tick = timedelta(microseconds=1)
+        elapsed = (at - self.interval.start) // tick
+        duration = (self.interval.end - self.interval.start) // tick
+        if not 0 <= elapsed <= duration:
+            raise ValueError("time outside reserve margin interval")
+        return Fraction(self.start_margin) + (Fraction(self.end_margin) - Fraction(self.start_margin)) * elapsed / duration
+
+
+@dataclass(frozen=True, slots=True)
 class PlanningResult(Generic[PlanningStateT]):
     """A planned schedule and its simulated outcome.
 
@@ -640,10 +663,29 @@ class PlanningRequest(Generic[PlanningStateT]):
     """Initial state of the vehicle identified by the simulator parameters."""
 
     battery_policy: BatteryPolicy
-    """Battery reserve and economic assumptions used in planning."""
+    """Economic assumptions used in planning."""
 
     previous_result: PlanningResult[PlanningStateT] | None = None
     """Last successful plan, including its schedule and strategy state."""
+
+    reserve_margin: tuple[ReserveMarginInterval, ...] = ()
+    """Margin forecast covering the horizon. An empty tuple means zero margin."""
+
+    def margin_at(self, at: datetime) -> Fraction:
+        """Return the unexpected-load margin at a decision time."""
+        if not self.reserve_margin:
+            return Fraction(0)
+        for row in self.reserve_margin:
+            if row.interval.start <= at < row.interval.end:
+                return row.at(at)
+        if at == self.reserve_margin[-1].interval.end:
+            return Fraction(self.reserve_margin[-1].end_margin)
+        raise ValueError("time outside reserve margin forecast")
+
+    def margin_energy_at(self, at: datetime) -> Energy:
+        """Express the interpolated margin in public energy units."""
+        margin = self.margin_at(at)
+        return Energy(Decimal(margin.numerator) / Decimal(margin.denominator))
 
     @property
     def initial_simulation_state(self) -> SimulationState:
@@ -658,6 +700,13 @@ class PlanningRequest(Generic[PlanningStateT]):
     def __post_init__(self) -> None:
         """Check the observed states against the corresponding equipment."""
         params = self.simulator_params
+        if not isinstance(self.reserve_margin, tuple):
+            raise TypeError("reserve_margin must be a tuple")
+        if self.reserve_margin:
+            _validate_interval_sequence(items=self.reserve_margin, name="reserve_margin")
+            if (self.reserve_margin[0].interval.start > params.horizon.start
+                    or self.reserve_margin[-1].interval.end < params.horizon.end):
+                raise ValueError("reserve_margin must cover the planning horizon")
         if (params.ev_parameters is None and self.ev_state is not None) or (
             params.ev_parameters is not None and params.ev_charge_limit is EVChargeLimit.BATTERY_CAPACITY
             and self.ev_state is None
@@ -678,6 +727,7 @@ def _validate_interval_sequence(
         tuple[ScheduleInterval, ...]
         | tuple[SimulatedInterval, ...]
         | tuple[ForecastInterval, ...]
+        | tuple[ReserveMarginInterval, ...]
     ),
     name: str,
 ) -> None:

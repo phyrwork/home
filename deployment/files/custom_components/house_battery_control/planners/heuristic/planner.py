@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
+from .reserve import HouseholdReserve
 from .bounds import operating_lower_bound
 from .certificate import certified_relaxation_bound
 from ..operating_cost import OperatingCost
@@ -93,32 +94,43 @@ class RelaxationPlanner:
         simulator = Simulator(params)
         initial = request.initial_simulation_state
         battery = params.battery_parameters
-        reserve = Fraction(battery.minimum_energy) + Fraction(request.battery_policy.reserve_margin)
+        protection = HouseholdReserve(request)
         score = OperatingCost(request)
         ideal, candidate = relaxed_schedule(request)
         candidates = [candidate, (ScheduleInterval(horizon, None),)]
+        if any(row.end_margin < row.start_margin for row in request.reserve_margin):
+            floor = battery.discharge_targets.at_least(battery.minimum_energy)
+            if floor is not None:
+                candidates.append(tuple(replace(leg, target_energy=floor)
+                                        if leg.forced_battery_power is not None and leg.forced_battery_power < 0
+                                        else leg for leg in candidate))
         best_simulation: tuple[SimulatedInterval, ...] = ()
         best_controls: Schedule = ()
+        winning_schedule: Schedule = ()
         lowest: Fraction | None = None
         count = edges = 0
 
-        def consider(schedule: Schedule) -> None:
-            nonlocal best_simulation, best_controls, lowest, count, edges
-            if any(leg.target_energy is not None and leg.forced_battery_power is not None
-                   and leg.forced_battery_power < 0 and Fraction(leg.target_energy) < reserve
-                   for leg in schedule):
-                return
+        def replay(schedule: Schedule) -> list[SimulatedInterval]:
             rows = []
             state = initial
             for leg in schedule:
                 segment = simulator.step(state, leg)
                 rows.extend(segment)
                 state = segment[-1].end
+            return rows
+
+        def consider(schedule: Schedule) -> None:
+            nonlocal winning_schedule, best_simulation, best_controls, lowest, count, edges
+            rows = replay(schedule)
+            protected = protection.protect(schedule, rows)
+            if protected != schedule:
+                rows = replay(protected)
             cost = score(rows)
             count += 1
             edges += len(schedule)
             if (lowest is None or cost < lowest
                     or (cost == lowest and len(schedule) < len(best_controls))):
+                winning_schedule = protected
                 best_controls = schedule
                 lowest = cost
                 best_simulation = tuple(rows)
@@ -140,15 +152,15 @@ class RelaxationPlanner:
                 consider(alternative)
         if self._local_search_intervals and not meets_cost_gap(lowest):
             ceiling = battery.charge_targets.at_most(battery.battery_capacity)
-            floor = battery.discharge_targets.at_least(Energy(battery.minimum_energy + request.battery_policy.reserve_margin))
-            settings: list[tuple[Power | None, Energy | None]] = [(None, None)]
-            if ceiling is not None:
-                settings.append((battery.maximum_charge_power, ceiling))
-            if floor is not None and Fraction(floor) >= reserve:
-                settings.append((Power(battery.maximum_discharge_power.copy_negate()), floor))
             for index in range(min(self._local_search_intervals, len(best_controls))):
                 base = best_controls
                 leg = base[index]
+                floor = battery.discharge_targets.at_least(Fraction(battery.minimum_energy) + request.margin_at(leg.interval.start))
+                settings: list[tuple[Power | None, Energy | None]] = [(None, None)]
+                if ceiling is not None:
+                    settings.append((battery.maximum_charge_power, ceiling))
+                if floor is not None:
+                    settings.append((Power(battery.maximum_discharge_power.copy_negate()), floor))
                 for power, target in settings:
                     if (power, target) != (leg.forced_battery_power, leg.target_energy):
                         changed = replace(leg, forced_battery_power=power, target_energy=target)
@@ -159,5 +171,5 @@ class RelaxationPlanner:
                     break
         if bound is not None and bound > lowest:
             raise ArithmeticError("operating-cost bound exceeds replayed incumbent")
-        best = PlanningResult(None, horizon.start, physical_schedule(best_controls, best_simulation, simulator), best_simulation)
+        best = PlanningResult(None, horizon.start, physical_schedule(winning_schedule, best_simulation, simulator), best_simulation)
         return SearchReport(best, lowest, bound, "unrestricted commands", ideal, count, edges, reached_states)

@@ -15,6 +15,7 @@ from custom_components.house_battery_control.planners import (
 )
 from custom_components.house_battery_control.planners.search import StateSpacePlanner
 from planner_backtest import (
+    historical_margin,
     CHARGER, CHEAP, DYNAMIC, EV, HOUSE, HOUSE_CAPACITY, OVERNIGHT, PEAK, PEAK_PRICE, PLANNER,
     POLICY, Score, TerminalTarget, history_slots, score,
 )
@@ -112,7 +113,7 @@ def run(planner: Planner, model: EVChargeLimit, visit: Visit, history: list[Fore
             assert len(lookahead) == 24, "missing post-cutoff forecast coverage"
             params, ev = forecast_request(lookahead, now, state, connected, active, drawing, model)
             req = PlanningRequest(params, State(Observation(state.battery_energy, now)),
-                                  ev, POLICY, previous)
+                                  ev, POLICY, previous, historical_margin(params.horizon))
             previous = planner.plan(req)
             command = previous.schedule[0]
             stop = min(command.interval.end, interval.end)

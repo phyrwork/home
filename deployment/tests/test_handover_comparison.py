@@ -13,7 +13,7 @@ from decimal import Decimal
 import pytest
 
 from continuous_evaluation import physical_trace
-from planner_backtest import HOUSE, POLICY
+from planner_backtest import historical_margin, HOUSE, POLICY
 from recorder_history import FIXTURE, load_history
 from recorder_replay import BIN, bin_start, planning_inputs
 from custom_components.house_battery_control.charge_authorization import ChargeAuthorization
@@ -68,7 +68,7 @@ def recorded_case() -> tuple[Schedule, Energy, SimulatorParams]:
     row = history.rows[opening_bin]
     params, ev = planning_inputs(history, START, "infinite_ev")
     state = State(Observation(Energy(row.opening), row.opening_at))
-    result = RelaxationPlanner().plan(PlanningRequest(params, state, ev, POLICY))
+    result = RelaxationPlanner().plan(PlanningRequest(params, state, ev, POLICY, reserve_margin=historical_margin(params.horizon)))
     prefix = installation_schedule(result, START, ChargeAuthorization(START))
     first, following = prefix
     assert first.interval == Interval(START, BOUNDARY) and first.forced_battery_power == -5

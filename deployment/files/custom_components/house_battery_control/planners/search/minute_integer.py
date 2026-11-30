@@ -66,7 +66,8 @@ class MinuteDomain:
     def __init__(self, request: PlanningRequest[None], minutes: Sequence[Minute]) -> None:
         self._minutes = minutes
         self._battery = battery = request.simulator_params.battery_parameters
-        reserve = Fraction(battery.minimum_energy) + Fraction(request.battery_policy.reserve_margin)
+        reserves = [Fraction(battery.minimum_energy) + request.margin_at(m.interval.start) for m in minutes]
+        reserve = min(reserves)
         targets = (battery.charge_targets, battery.discharge_targets)
         scales = [Fraction(v).denominator for v in
                   (request.state.battery_energy.value, battery.minimum_energy, battery.battery_capacity, reserve)]
@@ -86,7 +87,7 @@ class MinuteDomain:
 
         self._charge_grid = grid(battery.charge_targets, Fraction(0))
         self._discharge_grid = grid(battery.discharge_targets, reserve)
-        self._reserve = int(reserve * e)
+        self._discharge_grids = [grid(battery.discharge_targets, floor) for floor in reserves]
         # Coefficients multiply an integer change in *stored* energy.
         lines = []
         cost_scale = 1
@@ -117,9 +118,10 @@ class MinuteDomain:
             for target in self._charge_grid.above(energy, reach):
                 end = min(reach, target)
                 yield end, m.charging.bill(end - energy), target + 1
-        if energy > self._reserve and self._discharge_grid.last >= 0:
-            reach = max(self._reserve, energy - m.discharge)
-            for target in self._discharge_grid.below(energy, reach):
+        discharge_grid = self._discharge_grids[index]
+        if energy > discharge_grid.first and discharge_grid.last >= 0:
+            reach = max(discharge_grid.first, energy - m.discharge)
+            for target in discharge_grid.below(energy, reach):
                 end = max(energy - m.discharge, target)
                 yield end, m.discharging.bill(end - energy), -target - 1
 

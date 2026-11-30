@@ -8,7 +8,7 @@ from itertools import product
 
 import pytest
 
-from test_simulator import START, energy, power, request
+from test_simulator import constant_margin, START, energy, power, request
 from planners import Efficiency, EnergyTargetRange, GridChargingWindow, Interval, Price
 from planners.search import StateSpacePlanner
 
@@ -34,7 +34,7 @@ def small_request(offset: int):
                                             GridChargingWindow(rows[1].interval, True)))
     return replace(r, simulator_params=params, state=replace(r.state,
                    battery_energy=replace(r.state.battery_energy, value=energy("1.39"))),
-                   battery_policy=replace(r.battery_policy, reserve_margin=energy(".12"),
+                   reserve_margin=constant_margin(params.horizon, ".12"), battery_policy=replace(r.battery_policy,
                                           cycle_cost=Price(Decimal(".012"))))
 
 
@@ -43,7 +43,7 @@ def all_installations(req):
     commands = [(None, None)]
     for value in (Decimal(1) + Decimal(".25") * i for i in range(5)):
         commands.append((b.maximum_charge_power, value))
-        if value >= b.minimum_energy + req.battery_policy.reserve_margin:
+        if value >= b.minimum_energy + req.margin_energy_at(req.simulator_params.horizon.start):
             commands.append((-b.maximum_discharge_power, value))
     return commands
 
@@ -171,7 +171,7 @@ def test_dropped_states_leave_an_open_optimality_gap() -> None:
         for i in range(12)
     )
     horizon = Interval(START, rows[-1].interval.end)
-    req = replace(req, simulator_params=replace(params, horizon=horizon, forecast=rows,
+    req = replace(req, reserve_margin=constant_margin(horizon, ".12"), simulator_params=replace(params, horizon=horizon, forecast=rows,
                   grid_charging_windows=(GridChargingWindow(horizon, True),)))
     result = StateSpacePlanner(energy_step=energy("2")).search(req)
     assert result.gap > 0

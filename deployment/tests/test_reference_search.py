@@ -19,7 +19,7 @@ try:
 finally:
     sys.path.pop(0)
 
-from test_simulator import START, energy, power, request, span
+from test_simulator import constant_margin, START, energy, power, request, span
 
 
 def test_segmented_schedule_oracle_with_signed_prices_and_wear():
@@ -76,7 +76,7 @@ def test_nonnegative_suffix_bound():
 
 def test_reserve_only_filters_forced_discharge():
     req = request()
-    req = replace(req, battery_policy=replace(req.battery_policy, reserve_margin=energy("4")))
+    req = replace(req, reserve_margin=constant_margin(req.simulator_params.horizon, "4"))
     times = (START, req.simulator_params.horizon.end)
     forced = ControlDomain(times, (power("-4"),), (), (energy("1"),))
     with pytest.raises(InfeasiblePlanError):

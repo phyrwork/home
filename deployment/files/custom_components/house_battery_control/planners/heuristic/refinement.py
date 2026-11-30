@@ -60,10 +60,9 @@ def _boundaries(request: PlanningRequest[T], seed: Schedule, size: int) -> list[
     energy = request.state.battery_energy.value
     charge_rate = battery.maximum_charge_power * battery.charge_efficiency
     discharge_rate = battery.maximum_discharge_power / battery.discharge_efficiency
-    reserve = Energy(battery.minimum_energy + request.battery_policy.reserve_margin)
-    floor = battery.discharge_targets.at_least(reserve)
     ceiling = battery.charge_targets.at_most(battery.battery_capacity)
     for left, right in zip(knots, knots[1:]):
+        floor = battery.discharge_targets.at_least(Fraction(battery.minimum_energy) + request.margin_at(left))
         ticks = (right - left) // _TICK
         # Time the final charge/discharge burst backwards from the boundary.
         # Include an unequal split at the round-trip balance point even when
@@ -106,10 +105,6 @@ def refine(request: PlanningRequest[T], seed_schedule: Schedule, edge_budget: in
     battery = params.battery_parameters
     sim = Simulator(params)
     price = OperatingCost(request)
-    reserve = Fraction(battery.minimum_energy) + Fraction(request.battery_policy.reserve_margin)
-    floor = battery.discharge_targets.at_least(Energy(battery.minimum_energy + request.battery_policy.reserve_margin))
-    if floor is not None and Fraction(floor) < reserve:
-        floor = battery.discharge_targets.at_least(Energy(floor + battery.discharge_targets.step))
     ceiling = battery.charge_targets.at_most(battery.battery_capacity)
     initial = request.initial_simulation_state
     root = _Label(initial, Fraction(0), ())
@@ -135,6 +130,8 @@ def refine(request: PlanningRequest[T], seed_schedule: Schedule, edge_budget: in
     labels: list[dict[SimulationState, _Label]] = [{initial: root}, *({} for _ in times[1:])]
     seed_starts = [leg.interval.start for leg in seed_schedule]
     for i, start in enumerate(times[:-1]):
+        reserve = Fraction(battery.minimum_energy) + request.margin_at(start)
+        floor = battery.discharge_targets.at_least(reserve)
         quota = (edge_budget - edges) // (len(times) - i - 1)
         cutoff = edges + quota
         frontier = list(labels[i].values())

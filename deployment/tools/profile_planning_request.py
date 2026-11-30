@@ -15,7 +15,7 @@ from types import FrameType
 from custom_components.house_battery_control.planners import Interval, Observation, PlanningRequest, State
 from custom_components.house_battery_control.planners.search import StateSpacePlanner
 from profile_backtests import limit_reached, print_measurement
-from planner_backtest import POLICY
+from planner_backtest import historical_margin, POLICY
 from recorder_history import load_history
 from recorder_replay import planning_inputs
 
@@ -45,7 +45,7 @@ def main() -> None:
     end = args.start + timedelta(minutes=args.minutes)
     params = replace(params, horizon=Interval(args.start, end))
     state = State(Observation(row.opening, row.opening_at))
-    request = PlanningRequest(params, state, ev, POLICY)
+    request = PlanningRequest(params, state, ev, POLICY, reserve_margin=historical_margin(params.horizon))
     if args.isolate_solver:
         context = multiprocessing.get_context("spawn")
         worker = context.Process(target=solve, args=(request, args.minutes, args.allocation_snapshot_seconds))

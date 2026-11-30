@@ -215,7 +215,7 @@ async def test_real_relaxation_plan_through_inverter_interface():
                                 Efficiency(Decimal(".95")), observation.charge_targets, observation.discharge_targets)
     params = SimulatorParams(horizon, battery, (forecast,), (), None, Power(Decimal("7.4")), ())
     request = PlanningRequest(params, State(observation.battery_energy), None,
-                              BatteryPolicy(Energy(Decimal(0)), Price(Decimal(".0165"))))
+                              BatteryPolicy(Price(Decimal(".0165"))))
     plan = RelaxationPlanner().plan(request)
     prefix = installation_schedule(plan, NOW, ChargeAuthorization(NOW))
     assert prefix[0].forced_battery_power == -observation.maximum_discharge_power

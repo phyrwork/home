@@ -24,7 +24,7 @@ from custom_components.house_battery_control.planners import (
     PlanningRequest, Price, Schedule, ScheduleInterval, SimulationState, Simulator, SimulatorParams, State,
 )
 from custom_components.house_battery_control.planners.search import StateSpacePlanner
-from planner_backtest import CHARGER, CHEAP, DYNAMIC, EV, HOUSE, OVERNIGHT, PEAK, PEAK_PRICE, PLANNER, POLICY
+from planner_backtest import historical_margin, CHARGER, CHEAP, DYNAMIC, EV, HOUSE, OVERNIGHT, PEAK, PEAK_PRICE, PLANNER, POLICY
 
 if TYPE_CHECKING:
     from recorder_history import History
@@ -230,7 +230,7 @@ def run(history: History, start: datetime, end: datetime, scheme: Scheme, *,
             static_starts.append((now, state.battery_energy))
         params, ev = planning_inputs(history, now, scheme)
         observation_at = history.rows[start].opening_at if decisions == 0 else now
-        request = PlanningRequest(params, State(Observation(state.battery_energy, observation_at)), ev, POLICY, previous)
+        request = PlanningRequest(params, State(Observation(state.battery_energy, observation_at)), ev, POLICY, previous, historical_margin(params.horizon))
         clock = perf_counter()
         if search is None:
             previous = PLANNER.plan(request)

@@ -18,7 +18,7 @@ from .config import Config
 from .inverters import InverterObservation
 from .planners import (
     BatteryParameters, BatteryPolicy, EVChargeLimit, EVParameters, Efficiency, Energy,
-    ForecastInterval, GridChargingWindow, Interval, PlanningRequest, Power, Price,
+    ForecastInterval, GridChargingWindow, Interval, PlanningRequest, Power, Price, ReserveMarginInterval,
     SimulatorParams, State, TariffClassification,
 )
 
@@ -106,16 +106,28 @@ async def _usage_profile(hass: HomeAssistant, config: Config, now: datetime, zon
     return profile
 
 
-def _reserve_margin(params: SimulatorParams, configured: Decimal) -> Energy:
-    """Limit forced-export headroom by deliverable energy before a firm static opening."""
+def _reserve_margin(params: SimulatorParams, configured: Decimal) -> tuple[ReserveMarginInterval, ...]:
+    """Build a flat margin and linear taper before each forecast static opening."""
+    horizon = params.horizon
+    rate = params.battery_parameters.maximum_discharge_power / params.battery_parameters.discharge_efficiency
+    ticks = int((configured * 3_600_000_000 / rate).to_integral_value())
+    full = Energy(configured)
+    cursor = horizon.start
+    rows = []
+    previous_static = False
     for row in params.forecast:
-        if row.import_tariff is TariffClassification.STATIC_OFF_PEAK:
-            if row.interval.start == params.horizon.start:
-                break
-            battery = params.battery_parameters
-            hours = sources._hours(params.horizon.start, row.interval.start)
-            return Energy(min(configured, hours * battery.maximum_discharge_power / battery.discharge_efficiency))
-    return Energy(configured)
+        opening = row.interval.start
+        static = row.import_tariff is TariffClassification.STATIC_OFF_PEAK
+        if static and not previous_static and opening > cursor and ticks:
+            start = max(cursor, opening - timedelta(microseconds=ticks))
+            if cursor < start:
+                rows.append(ReserveMarginInterval(Interval(cursor, start), full, full))
+            initial = Energy(min(configured, sources._hours(start, opening) * rate))
+            rows.append(ReserveMarginInterval(Interval(start, opening), initial, Energy(Decimal(0))))
+            cursor = opening
+        previous_static = static
+    rows.append(ReserveMarginInterval(Interval(cursor, horizon.end), full, full))
+    return tuple(rows)
 
 
 def _dispatch_intervals(
@@ -161,7 +173,7 @@ def _merge(periods: Sequence[Interval]) -> tuple[Interval, ...]:
 
 async def planning_request(hass: HomeAssistant, config: Config, observation: InverterObservation,
                            authorization: ChargeAuthorization) -> PlanningRequest[None]:
-    """Build a common, trusted forecast through the next twelve hours of published rates."""
+    """Build a common, trusted forecast through the next twenty-four hours of published rates."""
     now = instant(authorization.now)
     battery = config.battery
     if (observation.battery_energy is None or observation.maximum_charge_power is None
@@ -180,7 +192,7 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
     exports = sources.parse_fused_export_rates(sources._attribute(exported, "rates"))
     if not imports or not exports:
         raise ValueError("empty tariff forecast")
-    end = min(now + timedelta(hours=12), instant(imports[-1].end), instant(exports[-1].end))
+    end = min(now + timedelta(hours=24), instant(imports[-1].end), instant(exports[-1].end))
     dispatch = sources._dispatch_source(imported)
     coverage = sources.evaluate_trusted_import_rates(
         import_rates=imports, start=now, end=end, now=now, dispatch_source=dispatch,
@@ -245,7 +257,8 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
         Power(Decimal("7.4")), periods, EVChargeLimit.UNLIMITED,
     )
     return PlanningRequest(params, State(observation.battery_energy), None,
-                           BatteryPolicy(_reserve_margin(params, battery.reserve_margin_kwh), Price(sources.BATTERY_CYCLE_COST_PER_KWH)))
+                           BatteryPolicy(Price(sources.BATTERY_CYCLE_COST_PER_KWH)),
+                           reserve_margin=_reserve_margin(params, battery.reserve_margin_kwh))
 
 
 def forecast_reserve(request: PlanningRequest[None]) -> Decimal | None:
@@ -265,7 +278,7 @@ def forecast_reserve(request: PlanningRequest[None]) -> Decimal | None:
         ))
     return sources.plan_reserve(
         intervals=intervals, capacity_kwh=battery.battery_capacity, minimum_energy_kwh=battery.minimum_energy,
-        reserve_margin_kwh=request.battery_policy.reserve_margin, charge_efficiency=battery.charge_efficiency,
+        reserve_margin_kwh=request.margin_energy_at(request.simulator_params.horizon.start), charge_efficiency=battery.charge_efficiency,
         discharge_efficiency=battery.discharge_efficiency, maximum_charge_power_kw=battery.maximum_charge_power,
         maximum_discharge_power_kw=battery.maximum_discharge_power,
     ).reserve_energy_kwh

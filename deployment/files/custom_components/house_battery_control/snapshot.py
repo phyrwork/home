@@ -58,6 +58,7 @@ class Snapshot:
     reserve_soc_percent: Decimal | None = None
     battery_energy_kwh: Decimal | None = None
     usage_profile_fit_date: str | None = None
+    forecast_peak_import_kwh: float | None = None
     reserve_margin_kwh: Decimal | None = None
     reserve_target_energy_kwh: Decimal | None = None
     reserve_balance_kwh: Decimal | None = None

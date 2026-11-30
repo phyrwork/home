@@ -92,7 +92,7 @@ def _reserve(request: PlanningRequest[CycleMemory], now: datetime) -> tuple[date
     rounded = end.replace(second=0, microsecond=0)
     if rounded > now:
         end = rounded
-    floor = battery.minimum_energy + request.battery_policy.reserve_margin
+    floor = battery.minimum_energy + request.margin_energy_at(now)
     required = floor
     for row in reversed(params.forecast):
         left = max(now, row.interval.start)
