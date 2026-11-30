@@ -21,6 +21,7 @@ from .targets import common_settings, common_soc_range
 
 _LOGGER = logging.getLogger(__name__)
 _MINUTE = timedelta(minutes=1)
+_DISCHARGE_RESTART_MARGIN_SOC = Decimal(2)
 
 
 class SolisInverter:
@@ -203,6 +204,12 @@ class SolisInverter:
             return ()
         minute = _local_minute(state.persistent.inverter_time, zone)
         for segment in segments:
+            # Near its floor a timed discharge slot can prevent normal self-use.
+            # Recheck even for prearmed slots and freshly replaced intervals.
+            if (segment.direction is SlotDirection.DISCHARGE and self._fresh(state)
+                    and state.sampled_soc is not None
+                    and state.sampled_soc <= segment.target_soc + _DISCHARGE_RESTART_MARGIN_SOC):
+                continue
             split = split_intent(LogicalIntent((segment,)), timezone=zone, midnight_end=config.midnight_end)
             for part in split.segments:
                 if (config.midnight_end == "23:59" and part.start.astimezone(zone).strftime("%H:%M") == "23:59"
