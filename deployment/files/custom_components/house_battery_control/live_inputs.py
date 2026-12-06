@@ -171,6 +171,22 @@ def _merge(periods: Sequence[Interval]) -> tuple[Interval, ...]:
     return tuple(merged)
 
 
+def _base_peak_price(buy: sources.AdjustedRateInterval,
+                     imports: Sequence[sources.AdjustedRateInterval]) -> Decimal:
+    """Recover the commissioned two-rate tariff's peak price from unadjusted rows."""
+    candidates = [
+        row for row in imports if row.tariff == buy.tariff and not row.is_intelligent_adjusted
+        and row.classification is sources.CheapClassification.NOT_CHEAP
+        and ChargeAuthorization(buy.start).authorized_until(row.start) is None
+    ]
+    prices = {row.import_price for row in candidates if row.source_event == buy.source_event}
+    if not prices:
+        prices = {row.import_price for row in candidates}
+    if len(prices) != 1:
+        raise ValueError("cannot recover an unambiguous base peak import price from fused rates")
+    return prices.pop()
+
+
 async def planning_request(hass: HomeAssistant, config: Config, observation: InverterObservation,
                            authorization: ChargeAuthorization) -> PlanningRequest[None]:
     """Build a common, trusted forecast through the next twenty-four hours of published rates."""
@@ -207,7 +223,9 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
     if export_status is not sources.CoverageStatus.COMPLETE:
         raise ValueError(", ".join(issues))
     horizon = Interval(now, end)
-    periods, smart = _dispatch_intervals(sources._state(hass, dispatch.source).attributes, horizon)
+    periods, smart = (), ()
+    if authorization.smart_dispatches_eligible:
+        periods, smart = _dispatch_intervals(sources._state(hass, dispatch.source).attributes, horizon)
     zone = dt_util.get_time_zone(hass.config.time_zone)
     if zone is None:
         raise ValueError("unknown Home Assistant timezone")
@@ -231,25 +249,29 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
         sell = next(rate for rate in exports if rate.start <= left < rate.end)
         expected_smart = any(period.start <= left < period.end for period in smart)
         settlement = settlement_start(left)
-        expected_cheap = settlement >= next_period and any(
+        scheduled_smart = any(
             period.start < settlement + timedelta(minutes=30) and settlement < period.end for period in smart
         )
+        expected_cheap = scheduled_smart and (settlement >= next_period or buy.is_intelligent_adjusted)
         static = ChargeAuthorization(now).authorized_until(left) is not None
         confirmed = authorization.authorized_until(left) is not None
         future_dispatch = left >= next_period and expected_smart
         tariff = TariffClassification.PEAK
+        price = buy.import_price
         if static:
             tariff = TariffClassification.STATIC_OFF_PEAK
-        elif confirmed or expected_cheap or buy.classification is sources.CheapClassification.BONUS_CHEAP:
+        elif confirmed or expected_cheap:
             tariff = TariffClassification.DYNAMIC_OFF_PEAK
+            price = buy.event_minimum
+        elif buy.is_intelligent_adjusted:
+            price = _base_peak_price(buy, imports)
         if confirmed or future_dispatch:
             windows.append(GridChargingWindow(interval, confirmed))
         period = sources.TimeInterval(left, right)
         rows.append(ForecastInterval(
             interval, Energy(sources.prorated_energy(period, solar, required=False)),
             Energy(sources.prorated_energy(period, load, required=True)),
-            Price(buy.event_minimum if not static and (expected_cheap or confirmed) else buy.import_price),
-            Price(sell.export_price), tariff,
+            Price(price), Price(sell.export_price), tariff,
         ))
     params = SimulatorParams(
         horizon, equipment, tuple(rows), tuple(windows),
