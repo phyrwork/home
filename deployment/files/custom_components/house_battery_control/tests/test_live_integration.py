@@ -10,7 +10,6 @@ from decimal import Decimal
 from homeassistant.core import ServiceCall
 
 from custom_components.house_battery_control import DOMAIN, async_setup
-from custom_components.house_battery_control.charge_authorization import ChargeAuthorization
 from custom_components.house_battery_control.controller import Controller
 from custom_components.house_battery_control.live_inputs import planning_request
 from custom_components.house_battery_control.model import ControllerHealth
@@ -56,6 +55,10 @@ def populate(hass, now, *, dynamic=False, half_hours=8):
     dispatches = [dict(start=now.isoformat(), end=(now + timedelta(minutes=10)).isoformat()),
                   dict(start=(now + timedelta(hours=1)).isoformat(), end=(now + timedelta(minutes=80)).isoformat())]
     hass.states.async_set(DISPATCH, "on" if dynamic else "off", {"planned_dispatches": dispatches if dynamic else []})
+    if dynamic:
+        guard = settings.charge_guard
+        hass.states.async_set(guard.intelligent_state_entity_id, "SMART_CONTROL_IN_PROGRESS")
+        hass.states.async_set(guard.dispatches_retrieved_entity_id, now.isoformat())
     return settings
 
 
@@ -144,7 +147,8 @@ async def test_unlimited_dispatch_is_forecast_but_current_slot_needs_evidence(ha
     ctrl = Controller(hass, settings)
     monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
                         AsyncMock(return_value=solar(now)))
-    req = await planning_request(hass, settings, ctrl.inverter.observe(), ChargeAuthorization(now))
+    req = await planning_request(hass, settings, ctrl.inverter.observe(),
+                                 ctrl._guard.observe(hass, settings.charge_guard, now))
     params = req.simulator_params
     assert params.ev_charging_power == Decimal("7.4")
     assert len(params.ev_charging_intervals) == 2

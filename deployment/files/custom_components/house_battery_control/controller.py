@@ -12,7 +12,7 @@ from homeassistant.helpers.event import async_track_point_in_utc_time, async_tra
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .charge_authorization import ChargeGuard, settlement_start
+from .charge_authorization import ChargeAuthorization, ChargeGuard, settlement_start
 from .config import DOMAIN, Config
 from .inverters import InverterObservation
 from .inverters.schedule import installation_schedule
@@ -47,6 +47,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self._last_controls_read_at: datetime | None = None
         self._accepted: Schedule = ()
         self._guard = ChargeGuard(self._now())
+        self._smart_dispatches_eligible = False
         self._worker: asyncio.Task[None] | None = None
         self._search: asyncio.Task[None] | None = None
         self._result: PlanningResult[None] | None = None
@@ -103,7 +104,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
     @callback
     def _changed(self, event: Event) -> None:
         qualified = self._guard.qualified
-        self._guard.observe(self.hass, self.config.charge_guard, self._now())
+        self._observe_authorization(self._now())
         entity = event.data["entity_id"]
         guard = self.config.charge_guard
         if entity not in (guard.ev_power_entity_id, guard.intelligent_state_entity_id,
@@ -120,6 +121,15 @@ class Controller(DataUpdateCoordinator[Snapshot]):
             return
         self._dirty = True
         self._queue()
+
+    def _observe_authorization(self, now: datetime) -> ChargeAuthorization:
+        authorization = self._guard.observe(self.hass, self.config.charge_guard, now)
+        if authorization.smart_dispatches_eligible != self._smart_dispatches_eligible:
+            self._smart_dispatches_eligible = authorization.smart_dispatches_eligible
+            self._generation += 1
+            self._eligible = 0.0
+            self._dirty = True
+        return authorization
 
     @callback
     def trigger(self) -> None:
@@ -180,6 +190,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         while self._pending and not self._stopping:
             self._pending = False
             now = self._now()
+            auth = self._observe_authorization(now)
             validate, self._validate = self._validate, False
             observed = None
             due = self._dirty and self._monotonic() >= self._eligible and (
@@ -188,7 +199,6 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                 self._dirty = False
             try:
                 observed = self.inverter.observe()
-                auth = self._guard.observe(self.hass, self.config.charge_guard, now)
                 if self._withdraw:
                     issue, self._withdraw = self._withdraw, None
                     self._pending = self._dirty = True
@@ -200,10 +210,11 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                 if validate or due:
                     self._subscribe_solar()
                     self._subscribe_dispatch()
+                    generation = self._generation
                     request = await planning_request(self.hass, self.config, observed, auth)
-                    if due and not self._withdraw:
+                    if due and generation == self._generation and not self._withdraw:
                         self._search = self.hass.async_create_task(
-                            self._optimise(request, self._generation), f"{DOMAIN} planning", eager_start=False)
+                            self._optimise(request, generation), f"{DOMAIN} planning", eager_start=False)
             except Exception as exc:
                 self._invalidate(exc)
             try:
@@ -237,7 +248,9 @@ class Controller(DataUpdateCoordinator[Snapshot]):
 
         try:
             result = await self.hass.async_add_executor_job(search)
-            if generation == self._generation and settlement_start(result.generated_at) == settlement_start(self._now()):
+            now = self._now()
+            self._observe_authorization(now)
+            if generation == self._generation and settlement_start(result.generated_at) == settlement_start(now):
                 params = request.simulator_params
                 self._published = published_schedule(result.schedule, params.forecast, params.grid_charging_windows)
                 self._result = result

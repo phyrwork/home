@@ -38,6 +38,7 @@ class QualifiedHalfHour:
 class ChargeAuthorization:
     now: datetime
     qualified: QualifiedHalfHour | None = None
+    smart_dispatches_eligible: bool = False
 
     def authorized_until(self, start: datetime) -> datetime | None:
         """End of contiguous permission containing start, including adjacency."""
@@ -104,10 +105,11 @@ class ChargeGuard:
         valid_smart = self._fresh(self.smart_retrieved_at, now, period, MAX_SMART_AGE)
         # Restored values and an API timestamp accompanied by a failed refresh
         # cannot mint permission. Already latched historical evidence survives.
-        restored = any(getattr(s, "attributes", {}).get("restored", False) for s in (power, smart, retrieved))
+        smart_restored = any(getattr(s, "attributes", {}).get("restored", False) for s in (smart, retrieved))
+        power_restored = getattr(power, "attributes", {}).get("restored", False)
         error = getattr(retrieved, "attributes", {}).get("last_error")
         if self.qualified is None:
-            if restored or not valid_power or not valid_smart or error not in (None, "None", ""):
+            if smart_restored or power_restored or not valid_power or not valid_smart or error not in (None, "None", ""):
                 self.reason = "waiting_for_current_period_evidence"
             elif self.smart_state != "SMART_CONTROL_IN_PROGRESS":
                 self.reason = "not_smart_control"
@@ -118,7 +120,14 @@ class ChargeGuard:
                     period, period + timedelta(minutes=30), now,
                     self.power_reported_at, self.smart_retrieved_at,
                 )
-        snapshot = ChargeAuthorization(now, self.qualified)
+        smart_dispatches_eligible = (
+            self.smart_state == "SMART_CONTROL_IN_PROGRESS"
+            and self.smart_retrieved_at is not None
+            and timedelta() <= now - self.smart_retrieved_at <= MAX_SMART_AGE
+            and error in (None, "None", "")
+            and not smart_restored
+        )
+        snapshot = ChargeAuthorization(now, self.qualified, smart_dispatches_eligible)
         if ChargeAuthorization(now).authorized_until(now) is not None:
             self.reason = "static_off_peak"
         elif self.qualified is not None:

@@ -10,6 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.house_battery_control.charge_authorization import ChargeAuthorization
 from custom_components.house_battery_control.controller import Controller
+from custom_components.house_battery_control.inverters.schedule import installation_schedule
 from custom_components.house_battery_control.live_inputs import planning_request
 from custom_components.house_battery_control.planner import solar_forecast
 from custom_components.house_battery_control.planners import Interval, TariffClassification
@@ -56,10 +57,13 @@ async def test_manual_charger_draw_does_not_predict_a_smart_discount(hass, freez
         {"start": first, "end": second, "source": source},
         {"start": second, "end": third, "source": "SMART"},
     ], "started_dispatches": [{"start": now, "end": second}]})
+    guard = settings.charge_guard
+    hass.states.async_set(guard.intelligent_state_entity_id, "SMART_CONTROL_IN_PROGRESS")
+    hass.states.async_set(guard.dispatches_retrieved_entity_id, now.isoformat())
     ctrl = Controller(hass, settings)
     monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
                         AsyncMock(return_value=solar(now)))
-    request = await planning_request(hass, settings, ctrl.inverter.observe(), ChargeAuthorization(now))
+    request = await planning_request(hass, settings, ctrl.inverter.observe(), ctrl._guard.observe(hass, guard, now))
     params = request.simulator_params
     assert params.ev_charging_intervals == (Interval(now, third),)
     manual = next(row for row in params.forecast if row.interval.start == first)
@@ -71,13 +75,59 @@ async def test_manual_charger_draw_does_not_predict_a_smart_discount(hass, freez
     ]
 
 
+async def test_stale_slots_do_not_block_discharge_when_smart_control_is_unavailable(
+    hass, freezer, monkeypatch,
+):
+    now = datetime(2026, 11, 12, 20, 0, tzinfo=UTC)
+    freezer.move_to(now)
+    settings = populate(hass, now, dynamic=True, half_hours=10)
+    guard = settings.charge_guard
+    overnight = now.replace(hour=23, minute=30)
+    tariff = settings.tariff.import_rates_entity_id
+    rates = dict(hass.states.get(tariff).attributes)
+    rates["rates"] = [
+        {**row, "classification": "STANDARD_CHEAP", "value_inc_vat": ".07"}
+        if datetime.fromisoformat(row["start"]) >= overnight else row for row in rates["rates"]
+    ]
+    hass.states.async_set(tariff, "available", rates)
+    hass.states.async_set(guard.ev_power_entity_id, "3")
+    soc = settings.solis.telemetry.state_of_charge_entity_id
+    hass.states.async_set(soc, "50", hass.states.get(soc).attributes, timestamp=now.timestamp())
+    ctrl = Controller(hass, settings)
+    monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
+                        AsyncMock(return_value=solar(now)))
+
+    with_smart = ctrl._guard.observe(hass, guard, now)
+    request = await planning_request(hass, settings, ctrl.inverter.observe(), with_smart)
+    assert request.simulator_params.ev_charging_intervals
+    assert any(not window.confirmed for window in request.simulator_params.grid_charging_windows)
+    planned = installation_schedule(ctrl.planner.plan(request), now, with_smart)
+    assert all(leg.interval.start > now for leg in planned)
+
+    # The dispatch list and fused discounts survive the change in Octopus state.
+    hass.states.async_set(guard.intelligent_state_entity_id, "SMART_CONTROL_NOT_AVAILABLE")
+    without_smart = ctrl._guard.observe(hass, guard, now)
+    request = await planning_request(hass, settings, ctrl.inverter.observe(), without_smart)
+    params = request.simulator_params
+    assert params.ev_charging_intervals == ()
+    assert all(window.confirmed and window.interval.start >= overnight
+               for window in params.grid_charging_windows)
+    assert params.grid_charging_windows
+    for at in (now, now + timedelta(hours=1)):
+        row = next(row for row in params.forecast if row.interval.start == at)
+        assert (row.import_price, row.import_tariff) == (Decimal(".40"), TariffClassification.PEAK)
+    installed = installation_schedule(ctrl.planner.plan(request), now, without_smart)
+    assert installed[0].interval.start == now
+    assert installed[0].forced_battery_power < 0
+
+
 @pytest.mark.parametrize(("hour", "minute", "expected"), [
     (22, 0, "2"), (23, 15, "1.347368421052631578947368421"), (23, 30, "2"),
 ])
 async def test_margin_uses_firm_opening_and_observed_discharge_power(hass, freezer, monkeypatch, hour, minute, expected):
     now = datetime(2026, 11, 12, hour, minute, tzinfo=UTC)
     freezer.move_to(now)
-    settings = populate(hass, now, dynamic=True)
+    settings = populate(hass, now, dynamic=True, half_hours=16)
     ctrl = Controller(hass, settings)
     monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
                         AsyncMock(return_value=solar(now)))
