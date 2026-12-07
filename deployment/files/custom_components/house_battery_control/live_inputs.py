@@ -4,6 +4,7 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from decimal import Decimal
 
@@ -187,8 +188,13 @@ def _base_peak_price(buy: sources.AdjustedRateInterval,
     return prices.pop()
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LivePlanningRequest(PlanningRequest[None]):
+    solar_forecast_error: str | None = None
+
+
 async def planning_request(hass: HomeAssistant, config: Config, observation: InverterObservation,
-                           authorization: ChargeAuthorization) -> PlanningRequest[None]:
+                           authorization: ChargeAuthorization) -> LivePlanningRequest:
     """Build a common, trusted forecast through the next twenty-four hours of published rates."""
     now = instant(authorization.now)
     battery = config.battery
@@ -231,7 +237,12 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
         raise ValueError("unknown Home Assistant timezone")
     load = sources.forecast_load(now=now, horizon_end=end, timezone=zone,
                                  profiles=await _usage_profile(hass, config, now, zone))
-    solar = await sources.solar_forecast(hass, config.solar.config_entry_id, now)
+    solar_forecast_error = None
+    try:
+        solar = await sources.solar_forecast(hass, config.solar.config_entry_id, now)
+    except ValueError as exc:
+        solar_forecast_error = str(exc)
+        solar = ()
     boundaries = {now, end}
     for interval in (*imports, *exports, *periods, *smart, *(item.interval for item in (*load, *solar))):
         boundaries.update(t for t in (instant(interval.start), instant(interval.end)) if now < t < end)
@@ -278,9 +289,10 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
         EVParameters(Energy(Decimal(63)), Efficiency(Decimal(".95"))) if periods else None,
         Power(Decimal("7.4")), periods, EVChargeLimit.UNLIMITED,
     )
-    return PlanningRequest(params, State(observation.battery_energy), None,
-                           BatteryPolicy(Price(sources.BATTERY_CYCLE_COST_PER_KWH)),
-                           reserve_margin=_reserve_margin(params, battery.reserve_margin_kwh))
+    return LivePlanningRequest(params, State(observation.battery_energy), None,
+                               BatteryPolicy(Price(sources.BATTERY_CYCLE_COST_PER_KWH)),
+                               reserve_margin=_reserve_margin(params, battery.reserve_margin_kwh),
+                               solar_forecast_error=solar_forecast_error)
 
 
 def forecast_reserve(request: PlanningRequest[None]) -> Decimal | None:

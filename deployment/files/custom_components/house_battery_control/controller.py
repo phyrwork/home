@@ -18,9 +18,9 @@ from .inverters import InverterObservation
 from .inverters.schedule import installation_schedule
 from .inverters.solis import SolisInverter
 from .inverters.solis.controls import SolisAdapter
-from .live_inputs import forecast_reserve, planning_request
+from .live_inputs import LivePlanningRequest, forecast_reserve, planning_request
 from .model import ControllerHealth, StrategyAction
-from .planners import Energy, Interval, PlanningRequest, PlanningResult, RelaxationPlanner, Schedule
+from .planners import Energy, Interval, PlanningResult, RelaxationPlanner, Schedule
 from .planners.operating_cost import OperatingCost
 from .snapshot import PublishedInterval, Snapshot, published_schedule
 
@@ -51,6 +51,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         self._worker: asyncio.Task[None] | None = None
         self._search: asyncio.Task[None] | None = None
         self._result: PlanningResult[None] | None = None
+        self._solar_forecast_error: str | None = None
         self._published: tuple[PublishedInterval, ...] | None = None
         self._peak_import: float | None = None
         self._margin: Decimal | None = None
@@ -225,6 +226,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
     def _invalidate(self, exc: Exception) -> None:
         self._generation += 1
         self._result = None
+        self._solar_forecast_error = None
         self._published = None
         self._peak_import = None
         self._margin = None
@@ -239,7 +241,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         if not self._stopping:
             self._schedule_wake()
 
-    async def _optimise(self, request: PlanningRequest[None], generation: int) -> None:
+    async def _optimise(self, request: LivePlanningRequest, generation: int) -> None:
         loop = asyncio.get_running_loop()
 
         def search() -> PlanningResult[None]:
@@ -254,6 +256,7 @@ class Controller(DataUpdateCoordinator[Snapshot]):
                 params = request.simulator_params
                 self._published = published_schedule(result.schedule, params.forecast, params.grid_charging_windows)
                 self._result = result
+                self._solar_forecast_error = request.solar_forecast_error
                 self._peak_import = float(OperatingCost(request).peak_import(result.simulation))
                 self._margin = request.margin_energy_at(request.simulator_params.horizon.start)
                 self._reserve = forecast_reserve(request)
@@ -292,9 +295,12 @@ class Controller(DataUpdateCoordinator[Snapshot]):
         floor = current.target_energy if current and power is not None and power < 0 else None
         previous = self.data
         issue = issue or self._inverter_issue
+        reason = "relaxation planner schedule accepted"
+        if self._solar_forecast_error:
+            reason = f"{reason} using 0 PV ({self._solar_forecast_error})"
         self.async_set_updated_data(Snapshot(
             now, ControllerHealth.DEGRADED if issue else ControllerHealth.HEALTHY,
-            action, issue or "relaxation planner schedule accepted", None,
+            action, issue or reason, None,
             battery_energy_kwh=sample.value if sample else None,
             state_of_charge_percent=sample.value * 100 / battery.capacity_kwh if sample else None,
             reserve_margin_kwh=self._margin, forecast_peak_import_kwh=self._peak_import,
