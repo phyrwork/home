@@ -3,11 +3,14 @@
 import asyncio
 import threading
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from decimal import Decimal
 
 from homeassistant.core import ServiceCall
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.house_battery_control import DOMAIN, async_setup
 from custom_components.house_battery_control.controller import Controller
@@ -138,6 +141,42 @@ async def test_live_setup_installs_withdraws_and_recovers(hass, monkeypatch):
     finally:
         await ctrl.async_stop()
     assert hass.states.is_state(enabled, "off") and writes[-1] == (enabled, "off")
+
+
+async def test_live_planning_uses_zero_pv_until_solar_forecast_recovers(hass, monkeypatch):
+    advance = bind_clock(monkeypatch, START)
+    hass.config.time_zone = "Europe/London"
+    settings = populate(hass, START)
+    entry = MockConfigEntry(domain="forecast_solar", entry_id=settings.solar.config_entry_id)
+    entry.add_to_hass(hass)
+    coordinator = DataUpdateCoordinator(hass, Mock(), config_entry=entry, name="forecast_solar")
+    entry.runtime_data = coordinator
+    coordinator.data = SimpleNamespace(wh_period={
+        START: 0, START + timedelta(hours=1): 0, START + timedelta(hours=2): 2000,
+    })
+    coordinator.last_update_success = False
+
+    register_solis_services(hass, Controller._now)
+    ctrl = Controller(hass, settings)
+    plan = Mock(wraps=ctrl.planner.plan)
+    monkeypatch.setattr(ctrl.planner, "plan", plan)
+    enabled = settings.solis.slots[0].charge.enable_entity_id
+    try:
+        await ctrl.async_start()
+        await until(lambda: ctrl.data.schedule_confirmed_at is not None)
+        assert hass.states.is_state(enabled, "on")
+        assert ctrl.data.health is ControllerHealth.HEALTHY
+        assert "using 0 PV" in ctrl.data.reason
+        assert all(row.pv_generation == 0 for row in plan.call_args.args[0].simulator_params.forecast)
+
+        coordinator.async_set_updated_data(coordinator.data)
+        advance(60)
+        await until(lambda: ctrl.data.plan_generated_at == START + timedelta(minutes=1))
+        assert ctrl.data.health is ControllerHealth.HEALTHY
+        assert "using 0 PV" not in ctrl.data.reason
+        assert sum(row.pv_generation for row in plan.call_args.args[0].simulator_params.forecast) == Decimal(2)
+    finally:
+        await ctrl.async_stop()
 
 
 async def test_unlimited_dispatch_is_forecast_but_current_slot_needs_evidence(hass, freezer, monkeypatch):
