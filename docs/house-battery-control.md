@@ -106,6 +106,21 @@ writer concurrently. `solis_tou` is not installed or deployed.
 
 ## Economic plan
 
+The live planner caps simulated AC charging at 4.5 kW and discharging at
+3.9 kW, or the observed inverter capability if lower. From 30 November to
+8 December 2026, fresh Solis samples at 20–90% SOC with a running 100 A slot
+showed two distinct DC power steps. Charging medians were 4.50 and 5.03 kW
+(309 and 222 samples). Discharging medians were 4.28 and 4.93 kW (221 and 201
+samples). The lower step clustered near 82.7 A in both directions. The cause
+of the step changes is unconfirmed.
+
+With the configured 95% efficiencies, the planning caps correspond to
+4.28 kW into the battery and 4.11 kW out of it. The lower step leaves a
+charging allowance for variability. The inverter still uses the available
+native slot current. The household reserve taper uses the inverter's upper
+discharge capability so it accounts for how quickly the reserve can be drawn
+down before static off-peak starts.
+
 - The 10% global reserve is fixed. Forecast house requirements and the 2 kWh
   configured margin are additional reserve protected from **forced export**.
 - The forecast horizon is the next standard cheap refill, not a speculative

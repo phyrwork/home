@@ -107,10 +107,11 @@ async def _usage_profile(hass: HomeAssistant, config: Config, now: datetime, zon
     return profile
 
 
-def _reserve_margin(params: SimulatorParams, configured: Decimal) -> tuple[ReserveMarginInterval, ...]:
+def _reserve_margin(params: SimulatorParams, configured: Decimal,
+                    discharge_power_limit: Power) -> tuple[ReserveMarginInterval, ...]:
     """Build a flat margin and linear taper before each forecast static opening."""
     horizon = params.horizon
-    rate = params.battery_parameters.maximum_discharge_power / params.battery_parameters.discharge_efficiency
+    rate = discharge_power_limit / params.battery_parameters.discharge_efficiency
     ticks = int((configured * 3_600_000_000 / rate).to_integral_value())
     full = Energy(configured)
     cursor = horizon.start
@@ -202,9 +203,15 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
             or observation.maximum_discharge_power is None or observation.charge_targets is None
             or observation.discharge_targets is None):
         raise ValueError("fresh inverter energy, power limits and installable targets are required")
+    charge_power = observation.maximum_charge_power
+    discharge_power = observation.maximum_discharge_power
+    if battery.planning_charge_power_kw is not None:
+        charge_power = min(charge_power, Power(battery.planning_charge_power_kw))
+    if battery.planning_discharge_power_kw is not None:
+        discharge_power = min(discharge_power, Power(battery.planning_discharge_power_kw))
     equipment = BatteryParameters(
         Energy(battery.capacity_kwh), Energy(battery.minimum_energy_kwh),
-        observation.maximum_charge_power, observation.maximum_discharge_power,
+        charge_power, discharge_power,
         Efficiency(battery.charge_efficiency), Efficiency(battery.discharge_efficiency),
         observation.charge_targets, observation.discharge_targets,
     )
@@ -291,7 +298,9 @@ async def planning_request(hass: HomeAssistant, config: Config, observation: Inv
     )
     return LivePlanningRequest(params, State(observation.battery_energy), None,
                                BatteryPolicy(Price(sources.BATTERY_CYCLE_COST_PER_KWH)),
-                               reserve_margin=_reserve_margin(params, battery.reserve_margin_kwh),
+                               reserve_margin=_reserve_margin(
+                                   params, battery.reserve_margin_kwh, observation.maximum_discharge_power,
+                               ),
                                solar_forecast_error=solar_forecast_error)
 
 

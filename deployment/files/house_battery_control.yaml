@@ -9,6 +9,9 @@ battery:
   charge_efficiency: 0.95
   discharge_efficiency: 0.95
   reserve_margin_kwh: 2
+  # AC equivalents of the lower sustained battery-power step, rounded down.
+  planning_charge_power_kw: 4.5
+  planning_discharge_power_kw: 3.9
 
 tariff:
   import_rates_entity_id: sensor.octopus_energy_electricity_21l4421345_2700007165105_fused_day_rates

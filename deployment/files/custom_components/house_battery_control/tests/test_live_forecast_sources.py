@@ -1,5 +1,6 @@
 """Source contracts exercised by the live planner request builder."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from custom_components.house_battery_control.controller import Controller
 from custom_components.house_battery_control.inverters.schedule import installation_schedule
 from custom_components.house_battery_control.live_inputs import planning_request
 from custom_components.house_battery_control.planner import solar_forecast
-from custom_components.house_battery_control.planners import Interval, TariffClassification
+from custom_components.house_battery_control.planners import Interval, Power, TariffClassification
 from test_live_integration import DISPATCH, populate, solar
 
 
@@ -128,11 +129,25 @@ async def test_margin_uses_firm_opening_and_observed_discharge_power(hass, freez
     now = datetime(2026, 11, 12, hour, minute, tzinfo=UTC)
     freezer.move_to(now)
     settings = populate(hass, now, dynamic=True, half_hours=16)
+    settings = replace(settings, battery=replace(
+        settings.battery, planning_charge_power_kw=Decimal("4.5"), planning_discharge_power_kw=Decimal("3.9"),
+    ))
     ctrl = Controller(hass, settings)
     monkeypatch.setattr("custom_components.house_battery_control.planner.solar_forecast",
                         AsyncMock(return_value=solar(now)))
-    request = await planning_request(hass, settings, ctrl.inverter.observe(), ChargeAuthorization(now))
+    observed = ctrl.inverter.observe()
+    request = await planning_request(hass, settings, observed, ChargeAuthorization(now))
+    battery = request.simulator_params.battery_parameters
+    assert battery.maximum_charge_power == Decimal("4.5")
+    assert battery.maximum_discharge_power == Decimal("3.9")
     assert request.margin_energy_at(request.simulator_params.horizon.start) == Decimal(expected)
+
+    lower_limit = Power(Decimal("3"))
+    observed = replace(observed, maximum_charge_power=lower_limit, maximum_discharge_power=lower_limit)
+    request = await planning_request(hass, settings, observed, ChargeAuthorization(now))
+    battery = request.simulator_params.battery_parameters
+    assert battery.maximum_charge_power == lower_limit
+    assert battery.maximum_discharge_power == lower_limit
 
 
 def test_morning_plan_projects_household_floor_and_evening_margin(monkeypatch):
@@ -140,7 +155,7 @@ def test_morning_plan_projects_household_floor_and_evening_margin(monkeypatch):
     from custom_components.house_battery_control.live_inputs import _reserve_margin
     from custom_components.house_battery_control.planners import (
         BatteryParameters, BatteryPolicy, Efficiency, Energy, EnergyTargetRange, ForecastInterval,
-        Observation, PlanningRequest, Power, Price, RelaxationPlanner, ScheduleInterval, Simulator,
+        Observation, PlanningRequest, Price, RelaxationPlanner, ScheduleInterval, Simulator,
         SimulatorParams, State,
     )
 
@@ -159,7 +174,8 @@ def test_morning_plan_projects_household_floor_and_evening_margin(monkeypatch):
                                       else TariffClassification.PEAK) for a, b, load in periods)
     params = SimulatorParams(horizon, battery, forecast, (), None, Power(Decimal("7.4")), ())
     request = PlanningRequest(params, State(Observation(Energy(Decimal("20.578304")), morning)), None,
-                              BatteryPolicy(Price(Decimal(".0165"))), reserve_margin=_reserve_margin(params, Decimal(2)))
+                              BatteryPolicy(Price(Decimal(".0165"))),
+                              reserve_margin=_reserve_margin(params, Decimal(2), power))
     assert request.margin_energy_at(morning) == 2
     assert abs(request.margin_energy_at(late) - Decimal("0.4622807")) < Decimal(".000001")
     assert request.margin_energy_at(opening) == 2

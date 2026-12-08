@@ -21,6 +21,8 @@ class BatteryConfig:
     charge_efficiency: Decimal
     discharge_efficiency: Decimal
     reserve_margin_kwh: Decimal
+    planning_charge_power_kw: Decimal | None = None
+    planning_discharge_power_kw: Decimal | None = None
 
     @property
     def minimum_energy_kwh(self) -> Decimal:
@@ -81,6 +83,7 @@ def from_mapping(value: Mapping[str, Any]) -> Config:
             "reserve_margin_kwh",
         },
         name="battery",
+        optional={"planning_charge_power_kw", "planning_discharge_power_kw"},
     )
     capacity = _decimal(battery["capacity_kwh"], "battery.capacity_kwh")
     minimum_soc = _decimal(battery["minimum_soc_percent"], "battery.minimum_soc_percent")
@@ -97,6 +100,8 @@ def from_mapping(value: Mapping[str, Any]) -> Config:
         charge_efficiency=_efficiency(battery["charge_efficiency"], "battery.charge_efficiency"),
         discharge_efficiency=_efficiency(battery["discharge_efficiency"], "battery.discharge_efficiency"),
         reserve_margin_kwh=reserve_margin,
+        planning_charge_power_kw=_optional_positive(battery, "planning_charge_power_kw"),
+        planning_discharge_power_kw=_optional_positive(battery, "planning_discharge_power_kw"),
     )
 
     tariff = _mapping(source["tariff"], "tariff")
@@ -163,6 +168,16 @@ def _efficiency(value: object, name: str) -> Decimal:
     result = _decimal(value, name)
     if not Decimal(0) < result <= Decimal(1):
         raise ValueError(f"{name} must be greater than zero and at most one")
+    return result
+
+
+def _optional_positive(source: Mapping[str, Any], key: str) -> Decimal | None:
+    if key not in source:
+        return None
+    name = f"battery.{key}"
+    result = _decimal(source[key], name)
+    if result <= 0:
+        raise ValueError(f"{name} must be positive")
     return result
 
 
