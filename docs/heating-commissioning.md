@@ -24,12 +24,11 @@ confirmed away state can be restored if both locations still report away.
 
 Household control uses this sensor:
 
-- **Room heating follow house presence** selects `Stopped` on
+- **Room heating follow house presence** selects `Frost protection` on
   `select.central_mode` while the house is away, and `Auto` otherwise.
   Enable **Use central mode** in the main configuration of all five room
-  VTherms, including the bathroom. Central stop closes the valves and removes
-  their heat demand. Auto restores each thermostat's requested HVAC mode,
-  subject to its room vacancy pause.
+  VTherms, including the bathroom. Set each room's local Frost preset to **12°C**.
+  Auto restores normal control subject to room vacancy.
 - **Landing heating follow house presence** selects the Landing Nest's
   `eco` preset while away and `none` otherwise.
 
@@ -42,8 +41,14 @@ the next reported target is copied to the rooms.
 `eco` preset when either the house is away or its room vacancy sensor is on.
 Otherwise it selects `none`, returning control to the Nest's own schedule.
 It does not copy Landing targets. An explicitly switched-off master Nest stays
-off. Nest Eco is a temperature setback, so it can still heat below its Eco target;
-it is not the VTherm valve-closing pause.
+off. Set both Nest Eco heating temperatures to **12°C** in the Nest app.
+Home Assistant selects Eco but cannot edit its temperature. These settings
+and the five individual Frost numbers are commissioned separately from YAML.
+The physical radiator frost limits are separate from these room targets.
+
+**Heating low room temperature** alerts Connor's phone when a room thermostat
+or Nest reports below **10°C**, including a check on startup and automation
+reload. Missing readings do not count as cold readings.
 
 ### Commissioning central control
 
@@ -59,10 +64,9 @@ On the installed VTherm 10.4.0, a config-entry reload can leave the applied
 central mode unset until a real selector change or full HA restart. Apply
 this restart and verification step after future VTherm options changes too.
 
-Check that central Stopped commands opening 0% and closing 100% on all six
-valves, that target changes still reach the VTherms while stopped, and that
-Auto restores normal room control. Verify that an active room vacancy pause
-continues to hold that room off after central mode returns to Auto.
+Verify that all five thermostats remain in heat at 12°C during household
+absence, even when Landing reports a new target. On return, verify occupied
+rooms resume their targets and any vacant rooms remain at 12°C.
 
 On 17 November 2026, central control was enabled for all five VTherms and
 verified after a full HA restart. A brief central Stopped test put all five
@@ -101,7 +105,7 @@ retains positive values across restarts and deployments.
 For a room with protection, vacancy requires its protection schedule to be off
 and every motion sensor to be clear for the full delay, measured from the later
 of protection ending or motion clearing. For example, kids' protection ends at
-08:00, so the earliest pause is 09:00. Office uses motion clearing alone.
+08:00, so the earliest setback is 09:00. Office uses motion clearing alone.
 A restart or reload that recreates either state starts a fresh countdown.
 Home Assistant checks elapsed time every minute and when an input changes.
 Motion, protection starting, or any required input becoming unknown or
@@ -132,23 +136,21 @@ recreating entities; do not edit HA's running storage files.
 Downstairs, motion in either the family room or kitchen clears vacancy for both
 radiators.
 
-The four VTherms use **Open Detection → Turn off** to close their valves.
-`hvac_off_window_detection` means room vacancy here, not an actual open window.
-Enable Open Detection in sensor mode, select the room's vacancy sensor, choose
-**Turn off**, set both VTherm delays to **0 seconds**, and keep window bypass off.
-On release, VTherm applies its requested mode and latest Landing-derived target,
-subject to household central control. Master bedroom uses Nest Eco instead,
-through **Master bedroom heating follow presence** described above.
+For the four rooms with vacancy sensors, set VTherm Open Detection to
+sensor mode with the matching vacancy sensor and **Frost protection**
+(`window_frost_temp`). Keep both delays at zero and bypass off. Vacancy
+and household absence use the same local Frost temperature. A vacant room
+can still request heat. Master bedroom uses Nest Eco for both cases.
 
 ### Commissioning protection and vacancy
 
 Verify each schedule's daily blocks and current state. Check that protection
 holds vacancy off, that the delay starts again at protection end, and that motion
-clears an active pause. In particular, verify midnight does not interrupt bedroom
+clears an active setback. In particular, verify midnight does not interrupt bedroom
 protection. Check downstairs with both sensors independently.
 
-On each VTherm, verify vacancy commands 0% opening and 100% closing while keeping
-the target, and that target updates still arrive during a pause. On the master
+On each vacancy-controlled VTherm, verify the effective target is 12°C
+while vacant and the latest requested target resumes on release. On the master
 Nest, verify vacancy or household away selects Eco and releasing both selects
 None without writing its target. Confirm protection cannot release household-away
 Eco. Preserve an explicitly off Nest.

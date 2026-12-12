@@ -18,7 +18,7 @@
                (state_attr('select.central_mode', 'options') or []) }}
   action:
     - variables:
-        central_mode: "{{ 'Stopped' if is_state('binary_sensor.house_heating_away', 'on') else 'Auto' }}"
+        central_mode: "{{ 'Frost protection' if is_state('binary_sensor.house_heating_away', 'on') else 'Auto' }}"
     - condition: template
       value_template: "{{ not is_state('select.central_mode', central_mode) }}"
     - service: select.select_option
@@ -98,3 +98,42 @@
       data:
         preset_mode: "{{ master_preset }}"
   mode: restart
+
+- id: heating_low_room_temperature
+  alias: Heating low room temperature
+  trigger:
+    - platform: numeric_state
+      entity_id: &heating_rooms
+        - climate.kids_bedroom_thermostat
+        - climate.downstairs_room_thermostat
+        - climate.middle_bathroom_thermostat
+        - climate.living_room_thermostat
+        - climate.office_thermostat
+        - climate.landing
+        - climate.master_bedroom
+      attribute: current_temperature
+      below: 10
+    - platform: homeassistant
+      event: start
+    - platform: event
+      event_type: automation_reloaded
+  variables:
+    rooms: *heating_rooms
+  action:
+    - repeat:
+        for_each: "{{ [trigger.entity_id] if trigger.platform == 'numeric_state' else rooms }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ state_attr(repeat.item, 'current_temperature') | float(99) < 10 }}"
+            then:
+              - service: notify.mobile_app_connor_s_phone
+                data:
+                  title: Low room temperature
+                  message: >-
+                    {{ state_attr(repeat.item, 'friendly_name') }} is at
+                    {{ state_attr(repeat.item, 'current_temperature') }}°C.
+                    Check the heating.
+                  data:
+                    tag: "cold-{{ repeat.item }}"
+  mode: queued
