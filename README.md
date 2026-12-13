@@ -106,9 +106,9 @@ Run `scripts/validate-integration-pins.sh` from the repository root for isolated
 Ansible syntax checking and the locked offline integration regression checks.
 See [refresh evidence and operator gates](docs/maintenance/integration-pins-2026-12.md)
 for prerequisites and the operator sequence for this refresh. The PR stays draft
-at the factory handoff. The operator separately approves deployment of the
-reviewed head, verifies live acceptance on that revision, and separately
-approves merge after acceptance passes.
+until the human merge gate. The operator may merge the reviewed head after
+independent approval and passing offline checks. Deployment and live acceptance
+are deferred until the next separately authorized deployment.
 
 ## Deployment
 

@@ -1,6 +1,6 @@
 # Integration refresh review — December 2026
 
-Status: **implemented; awaiting operator deployment and live acceptance**.
+Status: **draft for independent review and the human merge gate**.
 All eleven declarations were checked against current public upstream releases;
 eight versions advance and three remain at their latest stable tags.
 `deployment/config.yaml` remains the sole pin owner; this ledger is descriptive.
@@ -261,10 +261,12 @@ All live checks are **unresolved**. Factory agents never access Home Assistant,
 credentials, vaults, deployment, restarts or merges. The operator controls each
 step and records private evidence privately; publish only sanitized outcomes.
 
-1. Keep this PR draft at the factory handoff. After independent review and
-   offline validation pass, the operator separately approves deployment of the
-   exact reviewed head. Any source change requires fresh review and validation.
-2. Before deploying, confirm the installed Core is 2026.12.0 or newer and its
+1. Keep this PR draft until the human merge gate. After independent approval
+   and passing offline validation, the operator may merge the exact reviewed
+   head. Any source change requires fresh review and validation.
+2. Deployment and live acceptance are deferred until the next separately
+   authorized deployment. This merge approval grants no deployment approval.
+   Before deploying, confirm the installed Core is 2026.12.0 or newer and its
    Python runtime is supported. An available Core update does not satisfy the
    minimum. Confirm compatibility of any optional persisted heating features
    and take a restorable backup including integration config entries before any
@@ -283,8 +285,7 @@ step and records private evidence privately; publish only sanitized outcomes.
    labels and Nissan setup/polling. Record each pass/fail/unresolved; unresolved
    is not a pass. Do not issue unnecessary actuator/car commands for validation.
 7. Record the deployed revision and the acceptance outcome after scheduled
-   checks. Once live acceptance passes on the reviewed revision, the operator
-   separately approves merge of that same head.
+   checks.
 
 Before deployment, the operator can revert the refresh to withdraw it. After
 deployment, use base commit `b17461fc6a55bc9db0196150d9d420b2d5c81f31` to
