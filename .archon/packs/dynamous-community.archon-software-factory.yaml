@@ -1,4 +1,3 @@
 settings:
   validate_command: scripts/validate-integration-pins.sh
-  member_issues: "off"
   land_gate: shadow

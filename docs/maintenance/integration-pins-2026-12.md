@@ -232,8 +232,9 @@ already available offline to uv. The script installs no Ansible prerequisites an
 uv may synchronize the environment only from available locked offline packages.
 Missing offline dependencies fail. An isolated temporary `.cfg`, local temp
 and inline synthetic inventory are used for syntax-only Ansible; no real
-inventory, vault helper, operational lookup or task execution is used. Tests
-use scratch HOME/temp data, in-memory HA fixtures and mocked services; the
+inventory, vault helper, operational lookup or deployment play execution is
+used. Tests use scratch HOME/temp data, in-memory HA fixtures and mocked
+services. The
 selected tests and imported local battery modules were inspected for operational
 subprocess/network use. The existing mock-only Solis adapter tests also cover
 persistent-mode write rejection, capability bounds and slot command/readback
@@ -241,8 +242,9 @@ behaviour. No live/history-backed suites run. `git diff --check`
 and nonzero failure propagation are included. Pack settings invoke this same
 command; `archon validate workflows` checks the installed settings schema.
 
-The preflight regression tests evaluate the play's actual assertions with
-synthetic Core version responses, including an older installation with an
+The preflight regression tests run the two deployment preflight tasks in an
+isolated local Ansible play with a stub Core command and a harmless continuation
+task. Synthetic version responses cover an older installation with an
 available update, a beta below the minimum, the minimum, a newer release and a
 missing version.
 
@@ -259,15 +261,15 @@ All live checks are **unresolved**. Factory agents never access Home Assistant,
 credentials, vaults, deployment, restarts or merges. The operator controls each
 step and records private evidence privately; publish only sanitized outcomes.
 
-1. Keep this PR draft for the factory handoff. The operator may approve merge
-   of the exact reviewed head once review and offline validation pass. Any
-   source change requires fresh review and validation. Deployment is deferred
-   until the next deployment window, and live acceptance remains pending.
-2. At the next deployment, the operator confirms the Core/Python prerequisites and
-   optional persisted heating features; take a restorable backup including
-   integration config entries before any migration. Peak shaving must be disabled:
-   verify at rollout and after operator mode selection, even if it was previously
-   enabled. Do not infer the live state from the accepted compatibility decision.
+1. Keep this PR draft at the factory handoff. After independent review and
+   offline validation pass, the operator separately approves deployment of the
+   exact reviewed head. Any source change requires fresh review and validation.
+2. Before deploying, confirm the installed Core is 2026.12.0 or newer and its
+   Python runtime is supported. An available Core update does not satisfy the
+   minimum. Confirm compatibility of any optional persisted heating features
+   and take a restorable backup including integration config entries before any
+   migration. Verify peak shaving is disabled at rollout and after operator mode
+   selection, even if it was previously enabled.
 3. Operator deploys/restarts; verify installed manifests and source markers for
    all eleven against the final ledger. Version sensors are corroboration only.
 4. Check startup/setup/migration logs; check heating central modes, frost,
@@ -280,7 +282,9 @@ step and records private evidence privately; publish only sanitized outcomes.
 6. Check HACS, Local Tuya devices, weather forecasts, water, waste source/bin
    labels and Nissan setup/polling. Record each pass/fail/unresolved; unresolved
    is not a pass. Do not issue unnecessary actuator/car commands for validation.
-7. Record the deployed revision and the acceptance outcome after scheduled checks.
+7. Record the deployed revision and the acceptance outcome after scheduled
+   checks. Once live acceptance passes on the reviewed revision, the operator
+   separately approves merge of that same head.
 
 Before deployment, the operator can revert the refresh to withdraw it. After
 deployment, use base commit `b17461fc6a55bc9db0196150d9d420b2d5c81f31` to

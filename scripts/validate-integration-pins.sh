@@ -1,5 +1,5 @@
 #!/bin/sh
-# Local syntax/tests only. Never invoke deployment tasks or the real inventory.
+# Syntax-check deployment only. Tests use synthetic data and local fixtures.
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 scratch=$(mktemp -d)

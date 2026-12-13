@@ -1,10 +1,11 @@
-"""Evaluate the deployment preflight against synthetic Core info responses."""
+"""Run only the Core preflight in a local Ansible play with a stub HA CLI."""
 
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
-from jinja2 import Environment, StrictUndefined
-from packaging.version import Version
 import pytest
 import yaml
 
@@ -19,32 +20,56 @@ import yaml
         ({}, False),
     ],
 )
-def test_integration_install_requires_compatible_installed_core(core_info, allowed):
-    play = yaml.safe_load(
+def test_integration_install_requires_compatible_installed_core(tmp_path, core_info, allowed):
+    deployment = yaml.safe_load(
         (Path(__file__).parents[1] / "config.yaml").read_text()
     )[0]
-    probe, preflight = play["pre_tasks"][:2]
+    probe, preflight = deployment["pre_tasks"][:2]
     assert probe["ansible.builtin.command"] == "ha core info --raw-json"
-    assert probe["changed_when"] is False
-    assert "when" not in preflight
+    assert "ansible.builtin.assert" in preflight
 
-    # Ansible's pep440 version test uses packaging.Version for comparison.
-    def version_at_least(actual, minimum, operator, *, version_type):
-        assert operator == ">="
-        assert version_type == "pep440"
-        return Version(actual) >= Version(minimum)
+    # Only the synthetic HA command can resolve in the task's PATH.
+    (tmp_path / "core-info.json").write_text(json.dumps({"result": "ok", "data": core_info}))
+    stub = tmp_path / "ha"
+    stub.write_text(
+        '#!/bin/sh\n'
+        '[ "$*" = "core info --raw-json" ] || exit 2\n'
+        'exec /bin/cat "${0%/*}/core-info.json"\n'
+    )
+    stub.chmod(0o700)
 
-    env = Environment(undefined=StrictUndefined)
-    env.filters["from_json"] = json.loads
-    env.tests["version"] = version_at_least
-    values = dict(preflight["vars"])
-    values["ha_core_info"] = {
-        "stdout": json.dumps({"result": "ok", "data": core_info}),
-    }
-    values["installed_ha_core"] = env.from_string(
-        values["installed_ha_core"]
-    ).render(values)
-    assert all(
-        env.compile_expression(condition)(values)
-        for condition in preflight["ansible.builtin.assert"]["that"]
-    ) is allowed
+    continuation = tmp_path / "reached-install"
+    playbook = tmp_path / "preflight.yaml"
+    playbook.write_text(yaml.safe_dump([{
+        "hosts": "localhost",
+        "gather_facts": False,
+        "vars": {"ansible_python_interpreter": sys.executable},
+        "environment": {"PATH": str(tmp_path)},
+        "pre_tasks": [probe, preflight],
+        "tasks": [{
+            "ansible.builtin.copy": {"content": "reached", "dest": str(continuation)}
+        }],
+    }]))
+
+    config = tmp_path / "ansible.cfg"
+    config.write_text(
+        f"[defaults]\nlocal_tmp = {tmp_path}/local-tmp\nremote_tmp = {tmp_path}/remote-tmp\n"
+    )
+    result = subprocess.run(
+        ["ansible-playbook", "-i", "localhost,", "--connection=local", playbook.name],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+            "ANSIBLE_CONFIG": str(config),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    output = result.stdout + result.stderr
+    assert (result.returncode == 0) is allowed, output
+    assert continuation.exists() is allowed, output
+    if not allowed:
+        assert "required before installing the pinned integrations" in output

@@ -105,7 +105,10 @@ then add the variable to the appropriate file.
 Run `scripts/validate-integration-pins.sh` from the repository root for isolated
 Ansible syntax checking and the locked offline integration regression checks.
 See [refresh evidence and operator gates](docs/maintenance/integration-pins-2026-12.md)
-for prerequisites, review before merge and acceptance during the next deployment.
+for prerequisites and the operator sequence for this refresh. The PR stays draft
+at the factory handoff. The operator separately approves deployment of the
+reviewed head, verifies live acceptance on that revision, and separately
+approves merge after acceptance passes.
 
 ## Deployment
 
@@ -119,7 +122,10 @@ for prerequisites, review before merge and acceptance during the next deployment
            ha_root_dir: /root
    ```
 
-2. Deploy configuration.
+2. Confirm the installed Home Assistant Core is 2026.12.0 or newer before
+   running the deployment command. An available Core update does not satisfy
+   this requirement. Check the [runtime prerequisites](docs/maintenance/integration-pins-2026-12.md#archive-and-prerequisite-ledger),
+   including the supported Python version, then deploy configuration.
    ```shell
    cd deployment
    ansible-playbook --vault-id op-client.py -i inventory/local config.yaml
