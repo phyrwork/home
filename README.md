@@ -105,7 +105,7 @@ then add the variable to the appropriate file.
 Run `scripts/validate-integration-pins.sh` from the repository root for isolated
 Ansible syntax checking and the locked offline integration regression checks.
 See [refresh evidence and operator gates](docs/maintenance/integration-pins-2026-12.md)
-for prerequisites and the separate operator deployment and merge gates.
+for prerequisites, review before merge and acceptance during the next deployment.
 
 ## Deployment
 

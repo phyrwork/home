@@ -155,8 +155,10 @@ and triggers a reinstall even though the version is unchanged.
 
 VTherm hacs.json says HA 2026.10.4, but intervening 10.6.5 release notes say
 HA 2026.11.0. Use the stricter prerequisite. Its new `vtherm_api>=0.14.1`
-dependency requires Python >=3.13 according to [public PyPI metadata](https://pypi.org/pypi/vtherm-api/0.14.1/json). ZHA's
-HA >=2026.12.0 requirement exceeds both. Home Assistant 2026.12.0 itself
+dependency requires Python >=3.13 according to [public PyPI metadata](https://pypi.org/pypi/vtherm-api/0.14.1/json). [ZHA Toolkit's v2.1.0 metadata](https://github.com/mdeweerd/zha-toolkit/blob/v2.1.0/hacs.json)
+requires HA >=2026.12.0, the highest minimum among the selected releases.
+The deployment play reads the installed Core version and enforces that minimum
+before the integration roles run. Home Assistant 2026.12.0 itself
 [requires Python >=3.14.2](https://github.com/home-assistant/core/blob/2026.12.0/pyproject.toml).
 Confirm the operator's host meets HA >=2026.12.0 and its supported Python runtime
 (at least 3.14.2 for that release) before approving deployment. The local locked
@@ -239,7 +241,12 @@ behaviour. No live/history-backed suites run. `git diff --check`
 and nonzero failure propagation are included. Pack settings invoke this same
 command; `archon validate workflows` checks the installed settings schema.
 
-Results: the script passed isolated Ansible syntax validation and **70 tests**;
+The preflight regression tests evaluate the play's actual assertions with
+synthetic Core version responses, including an older installation with an
+available update, a beta below the minimum, the minimum, a newer release and a
+missing version.
+
+Results: the script passed isolated Ansible syntax validation and **75 tests**;
 `git diff --check` passed. The same command was also run through the parsed pack
 `settings.validate_command`. `archon validate workflows` reported 55 valid, zero
 errors and 31 workflow warnings about existing stage/outcome wiring. No pack
@@ -252,9 +259,11 @@ All live checks are **unresolved**. Factory agents never access Home Assistant,
 credentials, vaults, deployment, restarts or merges. The operator controls each
 step and records private evidence privately; publish only sanitized outcomes.
 
-1. Use the exact independently reviewed final head. Any later source change
-   invalidates the previous review and requires fresh review and acceptance.
-2. Separately approve deployment of that head. Confirm host prerequisites and
+1. Keep this PR draft for the factory handoff. The operator may approve merge
+   of the exact reviewed head once review and offline validation pass. Any
+   source change requires fresh review and validation. Deployment is deferred
+   until the next deployment window, and live acceptance remains pending.
+2. At the next deployment, the operator confirms the Core/Python prerequisites and
    optional persisted heating features; take a restorable backup including
    integration config entries before any migration. Peak shaving must be disabled:
    verify at rollout and after operator mode selection, even if it was previously
@@ -271,13 +280,10 @@ step and records private evidence privately; publish only sanitized outcomes.
 6. Check HACS, Local Tuya devices, weather forecasts, water, waste source/bin
    labels and Nissan setup/polling. Record each pass/fail/unresolved; unresolved
    is not a pass. Do not issue unnecessary actuator/car commands for validation.
-7. Only successful acceptance permits a separate operator merge approval of that
-   same head. Keep the PR draft until the operator gate is satisfied.
+7. Record the deployed revision and the acceptance outcome after scheduled checks.
 
-Rollback is operator controlled: use base commit
-`b17461fc6a55bc9db0196150d9d420b2d5c81f31` plus the pre-migration backup.
-Revert pin changes and restore prior guarded Solis timeout patch, installed
-source markers and integration config entries as needed; reverting YAML pins
-alone cannot undo migrated entries. Restore the backup if migration is not
-reversible, then verify prior heating, Zigbee, energy and battery behaviour.
-Do not automatically roll back or merge.
+Before deployment, the operator can revert the refresh to withdraw it. After
+deployment, use base commit `b17461fc6a55bc9db0196150d9d420b2d5c81f31` to
+restore the previous pins and guarded Solis patch. Restore installed source
+markers and recover migrated integration config entries from the pre-migration
+backup as needed. Verify prior heating, Zigbee, energy and battery behaviour.

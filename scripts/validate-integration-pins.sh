@@ -15,6 +15,7 @@ env -i PATH="$PATH" HOME="$scratch/home" \
 env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch" \
   UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never \
   uv run --locked --group dev env PYTHONPATH=files python -m pytest -q \
+    tests/test_ha_core_preflight.py \
     tests/test_solis_timeout_patch.py \
     tests/test_solis_component_config.py \
     tests/test_octopus_fused_day_rates.py \
