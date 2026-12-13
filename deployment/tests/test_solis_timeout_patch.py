@@ -33,6 +33,7 @@ def test_timeout_patch_accepts_reviewed_source_is_idempotent_and_rejects_drift()
     assert before['ansible.builtin.stat']['checksum_algorithm'] == 'sha256'
     assert before['ansible.builtin.stat']['path'].endswith('/solis/const.py')
     edit = mutation['ansible.builtin.replace']
+    assert edit['path'] == before['ansible.builtin.stat']['path']
     source = (FIXTURE / 'const.py.txt').read_bytes()
     assert _accepted(source)
     result = re.sub(edit['regexp'], edit['replace'], source.decode(), flags=re.MULTILINE)
