@@ -1,0 +1,3 @@
+settings:
+  validate_command: scripts/validate-integration-pins.sh
+  land_gate: shadow

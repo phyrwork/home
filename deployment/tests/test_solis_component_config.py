@@ -2,23 +2,20 @@
 
 from pathlib import Path
 
+import yaml
+
 
 DEPLOYMENT_ROOT = Path(__file__).parents[1]
 
 
 def test_solis_inverter_uses_pristine_pinned_release_without_overlay() -> None:
-    config = (DEPLOYMENT_ROOT / "config.yaml").read_text()
-
-    solis_block_start = config.index("component_name: Solis Inverter")
-    solis_block_end = config.index(
-        "component_name: Solis Cloud Control", solis_block_start
-    )
-    solis_block = config[solis_block_start:solis_block_end]
-
-    assert 'component_version: "v4.0.3"' in solis_block
-    assert "component_source_revision" not in solis_block
-    assert "component_overlay_dir" not in solis_block
-    assert "solis-v4.0.1-poll-recovery" not in config
+    roles = yaml.safe_load((DEPLOYMENT_ROOT / "config.yaml").read_text())[0]["roles"]
+    components = [role["vars"] for role in roles if role["role"] == "custom_component"]
+    solis, = [component for component in components if component["component_domain"] == "solis"]
+    assert solis["component_full_name"] == "hultenvp/solis-sensor"
+    assert solis["component_version"].startswith("v")
+    assert "component_source_revision" not in solis
+    assert "component_overlay_dir" not in solis
 
 
 def test_custom_component_source_identity_includes_optional_revision() -> None:

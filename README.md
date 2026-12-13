@@ -100,6 +100,16 @@ secret_name: !vault |
 
 then add the variable to the appropriate file.
 
+## Local integration validation
+
+Run `scripts/validate-integration-pins.sh` from the repository root for isolated
+Ansible syntax checking and the locked offline integration regression checks.
+See [refresh evidence and operator gates](docs/maintenance/integration-pins-2026-12.md)
+for prerequisites and the operator sequence for this refresh. The PR stays draft
+until the human merge gate. The operator may merge the reviewed head after
+independent approval and passing offline checks. Deployment and live acceptance
+are deferred until the next separately authorized deployment.
+
 ## Deployment
 
 1. Create inventory describing home assistant server in the `homeassistant` group.
@@ -112,7 +122,10 @@ then add the variable to the appropriate file.
            ha_root_dir: /root
    ```
 
-2. Deploy configuration.
+2. Confirm the installed Home Assistant Core is 2026.12.0 or newer before
+   running the deployment command. An available Core update does not satisfy
+   this requirement. Check the [runtime prerequisites](docs/maintenance/integration-pins-2026-12.md#archive-and-prerequisite-ledger),
+   including the supported Python version, then deploy configuration.
    ```shell
    cd deployment
    ansible-playbook --vault-id op-client.py -i inventory/local config.yaml

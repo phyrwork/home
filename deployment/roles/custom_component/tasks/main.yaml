@@ -137,7 +137,7 @@
 
 - name: Allow slow SolisCloud telemetry responses
   block:
-    # hultenvp/solis-sensor v4.0.3 supports configurable request timeouts.
+    # hultenvp/solis-sensor v4.0.4 supports configurable request timeouts.
     # Preserve our 45-second default for slow telemetry/discovery responses;
     # an explicit integration option still takes precedence. Recheck on upgrades.
     - name: Inspect Solis client before applying the timeout patch
