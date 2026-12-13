@@ -1,0 +1,5 @@
+settings:
+  validate_command: scripts/validate-integration-pins.sh
+  member_issues: "off"
+  land_gate: shadow
+  land_policy: .archon/factory/policy/land.md

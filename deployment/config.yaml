@@ -234,7 +234,7 @@
         component_version: "2.0.5"
         component_archive_format: zip
         component_archive_url: >-
-          https://github.com/hacs/integration/releases/download/2.0.5/hacs.zip
+          https://github.com/{{ component_full_name }}/releases/download/{{ component_version }}/hacs.zip
 
     - role: custom_component
       vars:

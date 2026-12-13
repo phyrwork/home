@@ -100,6 +100,13 @@ secret_name: !vault |
 
 then add the variable to the appropriate file.
 
+## Local integration validation
+
+Run `scripts/validate-integration-pins.sh` from the repository root for isolated
+Ansible syntax checking and the locked offline integration regression checks.
+See [refresh evidence and operator gates](docs/maintenance/integration-pins-2026-12.md)
+for prerequisites and the pending battery compatibility decision.
+
 ## Deployment
 
 1. Create inventory describing home assistant server in the `homeassistant` group.
