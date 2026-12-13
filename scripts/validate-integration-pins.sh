@@ -18,6 +18,7 @@ env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch" \
     tests/test_solis_timeout_patch.py \
     tests/test_solis_component_config.py \
     tests/test_octopus_fused_day_rates.py \
-    tests/test_car_battery_automation.py
+    tests/test_car_battery_automation.py \
+    files/custom_components/house_battery_control/tests/test_solis.py
 cd "$root"
 git diff --check

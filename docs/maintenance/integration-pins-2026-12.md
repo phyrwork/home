@@ -1,36 +1,32 @@
 # Integration refresh review — December 2026
 
-Status: **blocked before pin changes**. This draft contains evidence and safe local
-validation groundwork, not a completed refresh. All eleven version declarations
-remain at the base pins. The candidate column below is descriptive, not another
-installation registry. `deployment/config.yaml` remains the sole pin owner.
+Status: **implemented; awaiting operator deployment and live acceptance**.
+All eleven declarations were checked against current public upstream releases;
+eight versions advance and three remain at their latest stable tags.
+`deployment/config.yaml` remains the sole pin owner; this ledger is descriptive.
 
-Base: `b17461fc6a55bc9db0196150d9d420b2d5c81f31`, fetched from current main
-at build start. Public release/archive checks: 2026-12-13, approximately
-15:55–16:00 UTC. No earlier branch or change was reused.
+Base: `b17461fc6a55bc9db0196150d9d420b2d5c81f31`, fetched again from current
+main on completion. This continues the same pilot and draft PR; no other
+branch or change was reused. Public release/archive recheck: **2026-12-13
+16:07:40–16:07:46 UTC**. The independent recheck completed at 16:07:41–16:07:46 UTC.
+Intervening public release pages were also refreshed through the old pins.
 
-## Decision blocking the refresh
+## Accepted Solis compatibility boundary
 
-Solis Cloud Control changes an active battery control contract between v2.21.0
-and v2.24.0. In
-[the old storage-mode implementation](https://github.com/mkuthan/solis-cloud-control/blob/v2.21.0/custom_components/solis_cloud_control/domain/storage_mode.py),
+Solis Cloud Control changes storage-mode selection between v2.21.0 and v2.24.0.
+In [the old implementation](https://github.com/mkuthan/solis-cloud-control/blob/v2.21.0/custom_components/solis_cloud_control/domain/storage_mode.py),
 `set_self_use` and `set_feed_in_priority` preserve bit 11 (peak shaving). In
-[the candidate implementation](https://github.com/mkuthan/solis-cloud-control/blob/v2.24.0/custom_components/solis_cloud_control/domain/storage_mode.py),
-both clear it. The repository's battery adapter issues these same mode selections;
-its persistent schema rejects a peak-shaving control key, so it cannot establish
-whether the previously preserved bit is active. No live state was accessed.
+[the selected implementation](https://github.com/mkuthan/solis-cloud-control/blob/v2.24.0/custom_components/solis_cloud_control/domain/storage_mode.py),
+both clear it. The operator expressly accepted this change even if peak shaving
+was previously enabled: **peak shaving must never be enabled here**. Live state
+is unknown. Verify it is disabled at rollout and remains disabled after operator
+mode selection; this is a live acceptance check, not a build blocker.
 
-The item requires unchanged battery behaviour and explicitly requires a decision
-when an upgrade conflicts with that boundary. Choose either:
-
-- Continue with v2.24.0 only after the operator confirms peak shaving is disabled
-  and accepts that as a deployment precondition, with unchanged battery policy.
-- Replan a compatibility solution or explicitly change the coordinated refresh
-  scope. Keeping v2.21.0 silently would not complete an eleven-pin refresh.
-
-No compatibility patch, battery policy change or partial pin refresh has been
-made on an assumed answer. This is separate from the later deployment and merge
-gates. New releases must be rechecked when the build resumes.
+The current V2 adapter observes storage mode as a read-only prerequisite; its
+managed writer includes only slot enable/time/current/SOC entities. No battery
+policy, schedule, reserve rule or service argument is changed by this PR. No
+compatibility patch is added for the accepted peak-shaving change. All other
+battery behaviour remains required to match the commissioned policy at rollout.
 
 ## Eleven upstream checks
 
@@ -41,7 +37,7 @@ refs were resolved separately from release pages. Archives were inspected as
 data, never imported or executed. Public API rate limiting was handled by
 reading public release pages, paginating to the old pin, and `git ls-remote`.
 
-| Integration | Old pin | Stable candidate | Release evidence |
+| Integration | Old pin | New pin | Release evidence |
 | --- | --- | --- | --- |
 | HACS | `2.0.5` | `2.0.5` | [release](https://github.com/hacs/integration/releases/tag/2.0.5) · [history](https://github.com/hacs/integration/releases) |
 | Local Tuya | `v5.2.5` | `v5.2.5` | [release](https://github.com/rospogrigio/localtuya/releases/tag/v5.2.5) · [history](https://github.com/rospogrigio/localtuya/releases) |
@@ -153,17 +149,27 @@ manifest's 5.2.3. Other source archives also contain placeholder versions
 These are the actual source manifests installed by this role. Installed source markers and actual files must corroborate
 version sensors; do not treat these manifest strings as the selected tag. Anglian Water's original repository redirects to
 `Mycrosys-Solutions/haanglianwater`; both lookups lead to the same 2025.10.0
-release and available archive. The canonical repository is archived; when pins
-are implemented, update the existing repository declaration to the canonical
-owner rather than depend on the redirect indefinitely.
+release and available archive. The canonical repository is archived. The existing
+repository declaration now uses the canonical owner, so the source marker changes
+and triggers a reinstall even though the version is unchanged.
 
 VTherm hacs.json says HA 2026.10.4, but intervening 10.6.5 release notes say
 HA 2026.11.0. Use the stricter prerequisite. Its new `vtherm_api>=0.14.1`
 dependency requires Python >=3.13 according to [public PyPI metadata](https://pypi.org/pypi/vtherm-api/0.14.1/json). ZHA's
-HA >=2026.12.0 requirement exceeds both. Confirm the operator's host meets
-HA >=2026.12.0 and Python >=3.13 before approving deployment. The local locked
+HA >=2026.12.0 requirement exceeds both. Home Assistant 2026.12.0 itself
+[requires Python >=3.14.2](https://github.com/home-assistant/core/blob/2026.12.0/pyproject.toml).
+Confirm the operator's host meets HA >=2026.12.0 and its supported Python runtime
+(at least 3.14.2 for that release) before approving deployment. The local locked
 HA test version is not evidence about the host; unpinned transitive dependency
 resolution and all eleven integrations booting together remain unresolved.
+
+The unchanged uv lock selects HA 2026.1.3, numpy 2.3.2 and pydantic 2.12.2 on
+the test interpreter (Python 3.14.2); older interpreters have older HA branches.
+The selected upstream integrations are not imported by these tests. Their
+additional runtime requirements (including zigpy, scipy and vtherm_api) are not
+installed by validation. No test dependency change is needed, so the lock is
+preserved. These consumer regressions do not establish full upgraded runtime
+dependency compatibility.
 
 ## Migration review against repository consumers
 
@@ -176,7 +182,7 @@ separate from stable migration requirements.
 | HACS / Local Tuya | No selected version change. Retain IaC ownership; HACS must not replace the managed pins. Manifest/source-marker mismatch for Local Tuya is a verification caveat. |
 | Octopus 19.3 / 19.4 | Event setup on HA 2026.11, rate refresh without tariff change, managed HTTP session and intelligent switch restore fixes. Some expensive/destructive services become admin-only; no caller found here. Reviewed current/next-day rate events and intelligent target, dispatch and smart-charge contracts used by fused-rate templates and car/battery consumers; no required consumer rename found. New features/defaults must not be enabled as part of this refresh. |
 | Solis 4.0.4 | Retains last-known inverter list after cloud failures and relaxes aiofiles constraint. Stale telemetry risk remains; inspect freshness as well as availability. Default-only timeout patch still needed; see below. |
-| Solis Cloud Control 2.22 / 2.23 / 2.24 | Added inverter models and Peak-Shaving base mode, config-entry v2→v3 removes the old grid-peak-shaving entity in favour of a separate switch on supported devices. Active adapter uses storage mode, allow-grid-charging and inverter time; services.yaml is unchanged. Mode bit clearing is the blocking behavioural change above. Discharge slot current now uses max-discharge rather than max-charge current; coordinator callbacks, initialization error handling and transient-only retries also change. Policy/schedules/service arguments remain untouched, but upstream effective battery behaviour cannot yet be certified unchanged. |
+| Solis Cloud Control 2.22 / 2.23 / 2.24 | Added inverter models and Peak-Shaving base mode, config-entry v2→v3 removes the old grid-peak-shaving entity in favour of a separate switch on supported devices. Current V2 reads storage mode, allow-grid-charging and inverter time as prerequisites; persistent controls are not writable through its managed map. services.yaml is unchanged. Mode bit clearing is accepted above. Discharge current entities now advertise max-discharge rather than max-charge current; the setter still writes the same CID and value format. V2 already reads separate discharge capabilities; verify advertised bounds/readback and resulting schedule currents live. Coordinator callbacks, initialization error handling and transient-only retries also change. Battery policy/schedules/service arguments remain untouched; physical behaviour remains operator verified. |
 | Pirate Weather 1.9.3–1.9.5 | API-key options, removed setup name fields, grouped settings, async forecast access and incomplete-data handling. No YAML setup-name consumer found; verify existing weather entity identity and forecast consumers live. |
 | ZHA Toolkit 1.x→2.1.0 | zigpy >=2.4.1, bellows compatibility, binding/timeout fixes and YAML-to-config-entry migration. No toolkit YAML block or service caller exists here; operator must create/confirm the UI integration entry and check services. Do not remove ZHA configuration or change device settings. v2.1.1's YAML import fix is excluded as author-described beta. |
 | Anglian Water | Unchanged archived upstream; no new migration. Confirm data freshness and setup, with no public account evidence. |
@@ -192,7 +198,8 @@ and boiler coordination through scheduled cycles.
 
 ## Solis timeout reassessment
 
-Pristine v4.0.4 `const.py` is byte-identical to the reviewed v4.0.3 fixture:
+Pristine v4.0.4 `const.py` is byte-identical to the previously reviewed v4.0.3
+source:
 original SHA-256
 `d710319cf46fb204e42270e154daa100fafeba68d4f7b6e8305c51830cb46518`,
 patched SHA-256
@@ -219,22 +226,25 @@ scripts/validate-integration-pins.sh
 
 Prerequisites, installed separately: Ansible with `ansible.posix` available on
 its normal system collection path, and the locked deployment dev environment
-already available offline to uv. The script installs/fetches no dependencies;
-missing offline dependencies fail. An isolated temporary `.cfg`, local temp
+already available offline to uv. The script installs no Ansible prerequisites and downloads no dependencies;
+uv may synchronize the environment only from available locked offline packages.
+Missing offline dependencies fail. An isolated temporary `.cfg`, local temp
 and inline synthetic inventory are used for syntax-only Ansible; no real
 inventory, vault helper, operational lookup or task execution is used. Tests
 use scratch HOME/temp data, in-memory HA fixtures and mocked services; the
 selected tests and imported local battery modules were inspected for operational
-subprocess/network use. No live/history-backed suites run. `git diff --check`
+subprocess/network use. The existing mock-only Solis adapter tests also cover
+persistent-mode write rejection, capability bounds and slot command/readback
+behaviour. No live/history-backed suites run. `git diff --check`
 and nonzero failure propagation are included. Pack settings invoke this same
 command; `archon validate workflows` checks the installed settings schema.
 
-Results: the script passed isolated Ansible syntax validation and **39 tests**;
+Results: the script passed isolated Ansible syntax validation and **70 tests**;
 `git diff --check` passed. The same command was also run through the parsed pack
 `settings.validate_command`. `archon validate workflows` reported 55 valid, zero
 errors and 31 workflow warnings about existing stage/outcome wiring. No pack
-settings schema error was reported. These checks cover preparatory code only
-and cannot prove upgraded integrations work live.
+settings schema error was reported. These local checks cannot prove upgraded integrations work
+live.
 
 ## Operator-only acceptance and rollback
 
@@ -242,18 +252,21 @@ All live checks are **unresolved**. Factory agents never access Home Assistant,
 credentials, vaults, deployment, restarts or merges. The operator controls each
 step and records private evidence privately; publish only sanitized outcomes.
 
-1. Resolve the battery compatibility decision, finish implementation and obtain
-   independent review of the exact final head. Recheck upstream releases.
-2. Separately approve deployment of that reviewed head. Confirm prerequisites,
-   optional persisted heating features and peak-shaving compatibility. Take a
-   restorable backup including integration config entries before any migration.
+1. Use the exact independently reviewed final head. Any later source change
+   invalidates the previous review and requires fresh review and acceptance.
+2. Separately approve deployment of that head. Confirm host prerequisites and
+   optional persisted heating features; take a restorable backup including
+   integration config entries before any migration. Peak shaving must be disabled:
+   verify at rollout and after operator mode selection, even if it was previously
+   enabled. Do not infer the live state from the accepted compatibility decision.
 3. Operator deploys/restarts; verify installed manifests and source markers for
    all eleven against the final ledger. Version sensors are corroboration only.
 4. Check startup/setup/migration logs; check heating central modes, frost,
    vacancy, valve regulation and boiler control through protection transitions.
 5. Check Zigbee devices and Toolkit setup/services; energy rate freshness,
    intelligent dispatch contracts and unchanged battery mode/slot/reserve
-   behaviour through relevant charging/discharging cycles. Verify Solis telemetry
+   behaviour through relevant charging/discharging cycles, including advertised
+   charge/discharge current bounds and slot readback. Verify Solis telemetry
    freshness and explicit/default timeout handling.
 6. Check HACS, Local Tuya devices, weather forecasts, water, waste source/bin
    labels and Nissan setup/polling. Record each pass/fail/unresolved; unresolved

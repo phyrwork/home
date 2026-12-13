@@ -2,7 +2,7 @@
 
 `const.py.txt` is the unmodified Apache-2.0 licensed `const.py` from
 [hultenvp/solis-sensor v4.0.4](https://github.com/hultenvp/solis-sensor/blob/v4.0.4/custom_components/solis/const.py).
-It is byte-identical to the pinned v4.0.3 file. Its complete bytes are needed to
+It is byte-identical to the previously pinned v4.0.3 file. Its complete bytes are needed to
 test the actual deployment SHA-256 guard. The upstream LICENSE is included.
 
 `precedence.json` contains minimal reviewed excerpts from `__init__.py`,
